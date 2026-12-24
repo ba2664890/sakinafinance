@@ -4,10 +4,12 @@ Tests du service RAG : HuggingFace, ChromaDB, embeddings, extraction de document
 """
 import os
 import tempfile
+from pathlib import Path
 from django.test import TestCase
 from unittest.mock import patch, MagicMock
 from sakinafinance.ai_engine.services import AIService
 from sakinafinance.ai_engine.services_rag import RAGService
+from sakinafinance.ai_engine.services_ocr import OCRService
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +179,31 @@ class TestDocumentExtraction(TestCase):
             self.assertEqual(text, "")
         finally:
             os.unlink(tmp_path)
+
+
+class TestOCRGeminiRequest(TestCase):
+    def test_gemini_ocr_sends_api_key_in_header(self):
+        service = OCRService()
+        service.gemini_api_key = "test-secret"
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "Texte extrait"}]}}]
+        }
+
+        with tempfile.NamedTemporaryFile(suffix=".png") as image:
+            image.write(b"image data")
+            image.flush()
+            with patch(
+                "sakinafinance.ai_engine.services_ocr.requests.post",
+                return_value=response,
+            ) as post:
+                result = service._ocr_with_gemini(Path(image.name))
+
+        self.assertEqual(result, "Texte extrait")
+        args, kwargs = post.call_args
+        self.assertNotIn("key=", args[0])
+        self.assertEqual(kwargs["headers"]["x-goog-api-key"], "test-secret")
 
 
 # ---------------------------------------------------------------------------

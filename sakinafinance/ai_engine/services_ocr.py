@@ -70,7 +70,7 @@ class OCRService:
 
     def __init__(self):
         self.gemini_api_key = getattr(settings, "GEMINI_API_KEY", "")
-        self.gemini_model = getattr(settings, "OCR_GEMINI_MODEL", getattr(settings, "GEMINI_MODEL", "gemini-2.0-flash"))
+        self.gemini_model = getattr(settings, "OCR_GEMINI_MODEL", getattr(settings, "GEMINI_MODEL", "gemini-3.6-flash"))
         self.openai_api_key = getattr(settings, "OPENAI_API_KEY", "")
         self.openai_model = getattr(settings, "OCR_OPENAI_MODEL", "gpt-4o-mini")
         self.max_pages = int(getattr(settings, "OCR_MAX_PDF_PAGES", 6))
@@ -397,7 +397,12 @@ class OCRService:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
             
             for attempt in range(max_retries):
-                response = requests.post(url, params={"key": self.gemini_api_key}, json=payload, timeout=30)
+                response = requests.post(
+                    url,
+                    headers={"x-goog-api-key": self.gemini_api_key},
+                    json=payload,
+                    timeout=30,
+                )
                 if response.status_code == 429:
                     if attempt < max_retries - 1:
                         sleep_time = 2

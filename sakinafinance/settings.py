@@ -383,7 +383,7 @@ GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', os.getenv('GOOGLE_API_KEY', ''))
 GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash-lite')
 GEMINI_FALLBACK_MODELS = [
     model.strip()
-    for model in os.getenv('GEMINI_FALLBACK_MODELS', 'gemini-2.5-flash,gemini-2.0-flash-lite,gemini-2.0-flash').split(',')
+    for model in os.getenv('GEMINI_FALLBACK_MODELS', 'gemini-3.6-flash,gemini-3.1-flash-lite').split(',')
     if model.strip()
 ]
 GEMINI_CACHE_TTL = int(os.getenv('GEMINI_CACHE_TTL', 900))
@@ -405,7 +405,7 @@ OCR_PROVIDER_ORDER = [
     for provider in os.getenv('OCR_PROVIDER_ORDER', 'native_pdf,gemini_vision,openai_vision,huggingface_vision,tesseract').split(',')
     if provider.strip()
 ]
-OCR_GEMINI_MODEL = os.getenv('OCR_GEMINI_MODEL', 'gemini-2.0-flash')
+OCR_GEMINI_MODEL = os.getenv('OCR_GEMINI_MODEL', 'gemini-3.6-flash')
 OCR_OPENAI_MODEL = os.getenv('OCR_OPENAI_MODEL', 'gpt-4o-mini')
 OCR_MAX_PDF_PAGES = int(os.getenv('OCR_MAX_PDF_PAGES', 6))
 OCR_MIN_PDF_TEXT_CHARS = int(os.getenv('OCR_MIN_PDF_TEXT_CHARS', 160))
