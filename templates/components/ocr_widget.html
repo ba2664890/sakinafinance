@@ -1,20 +1,16 @@
 <style>
     /* CSS styles */
     .ocr-premium-card {
-        background: rgba(255, 255, 255, 0.45);
-        backdrop-filter: blur(16px) saturate(120%);
-        -webkit-backdrop-filter: blur(16px) saturate(120%);
-        border: 1px solid rgba(255, 255, 255, 0.5);
-        border-radius: 24px;
-        box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.06);
-        padding: 1.5rem;
-        transition: all 0.3s ease;
         overflow: hidden;
+        padding: clamp(1rem, 2vw, 1.5rem);
+        border: 1px solid #e2e8f0;
+        border-radius: 18px;
+        background: #fff;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
     }
     
     .ocr-premium-card:hover {
-        box-shadow: 0 12px 40px 0 rgba(31, 38, 135, 0.1);
-        border-color: rgba(255, 255, 255, 0.8);
+        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
     }
 
     .ocr-grid-layout {
@@ -35,13 +31,17 @@
         flex-direction: column;
         justify-content: space-between;
         gap: 1rem;
+        padding: 1rem;
+        border: 1px solid #eef2f7;
+        border-radius: 14px;
+        background: #fbfdff;
     }
 
     .ocr-premium-zone {
-        border: 2px dashed rgba(37, 99, 235, 0.3);
-        background: rgba(37, 99, 235, 0.02);
-        border-radius: 20px;
-        padding: 2rem 1.5rem;
+        border: 1.5px dashed #bfdbfe;
+        background: #f8fbff;
+        border-radius: 14px;
+        padding: 1.5rem 1rem;
         text-align: center;
         cursor: pointer;
         transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
@@ -55,29 +55,27 @@
 
     .ocr-premium-zone:hover {
         border-color: #2563eb;
-        background: rgba(37, 99, 235, 0.05);
-        transform: translateY(-2px);
+        background: #eff6ff;
     }
 
     .ocr-upload-icon-wrapper {
-        width: 64px;
-        height: 64px;
+        width: 52px;
+        height: 52px;
         border-radius: 50%;
-        background: rgba(37, 99, 235, 0.08);
+        background: #eff6ff;
         color: #2563eb;
         display: flex;
         align-items: center;
         justify-content: center;
-        font-size: 1.75rem;
-        margin-bottom: 1rem;
+        font-size: 1.4rem;
+        margin-bottom: 0.75rem;
         transition: all 0.3s ease;
     }
 
     .ocr-premium-zone:hover .ocr-upload-icon-wrapper {
         background: #2563eb;
         color: #fff;
-        transform: scale(1.1) rotate(5deg);
-        box-shadow: 0 8px 20px rgba(37, 99, 235, 0.2);
+        transform: scale(1.04);
     }
 
     .ocr-type-select-premium {
@@ -99,6 +97,20 @@
         box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
     }
 
+    .ocr-widget-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.4rem 0.65rem;
+        border: 1px solid #dbeafe;
+        border-radius: 999px;
+        background: #eff6ff;
+        color: #1d4ed8;
+        font-size: 0.65rem;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
     /* Right items list */
     .ocr-history-container {
         display: flex;
@@ -115,7 +127,7 @@
     }
 
     .ocr-history-list {
-        max-height: 320px;
+        max-height: 620px;
         overflow-y: auto;
         padding-right: 0.5rem;
     }
@@ -138,19 +150,215 @@
     /* Premium OCR Item styling */
     .ocr-item-premium {
         background: #fff;
-        border: 1px solid rgba(226, 232, 240, 0.8);
-        border-radius: 18px;
-        padding: 1.25rem;
-        margin-bottom: 0.85rem;
-        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-        cursor: pointer;
-        position: relative;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 1rem;
+        margin-bottom: 0.75rem;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
     }
 
     .ocr-item-premium:hover {
-        transform: translateY(-2px);
-        border-color: #2563eb;
-        box-shadow: 0 10px 25px rgba(37, 99, 235, 0.06);
+        border-color: #cbd5e1;
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.07);
+    }
+
+    .ocr-document-title {
+        min-width: 0;
+        color: #0f172a;
+        font-size: 0.9rem;
+        font-weight: 800;
+        overflow-wrap: anywhere;
+    }
+
+    .ocr-document-meta,
+    .ocr-extraction-meta {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.4rem 0.75rem;
+        margin-top: 0.35rem;
+        color: #64748b;
+        font-size: 0.7rem;
+    }
+
+    .ocr-data-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+        gap: 0.5rem;
+        margin-top: 0.9rem;
+    }
+
+    .ocr-data-field {
+        min-width: 0;
+        padding: 0.65rem 0.7rem;
+        border: 1px solid #eef2f7;
+        border-radius: 10px;
+        background: #f8fafc;
+    }
+
+    .ocr-data-field.total {
+        border-color: #bfdbfe;
+        background: #eff6ff;
+    }
+
+    .ocr-data-field span {
+        display: block;
+        margin-bottom: 0.2rem;
+        color: #64748b;
+        font-size: 0.62rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+    }
+
+    .ocr-data-field strong {
+        display: block;
+        color: #1e293b;
+        font-size: 0.78rem;
+        font-weight: 700;
+        overflow-wrap: anywhere;
+    }
+
+    .ocr-data-field.total strong {
+        color: #1d4ed8;
+        font-size: 0.9rem;
+    }
+
+    .ocr-data-empty {
+        color: #94a3b8 !important;
+        font-weight: 500 !important;
+    }
+
+    .ocr-confidence {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin-top: 0.75rem;
+        color: #64748b;
+        font-size: 0.68rem;
+    }
+
+    .ocr-confidence-track {
+        flex: 1;
+        height: 5px;
+        overflow: hidden;
+        border-radius: 99px;
+        background: #e2e8f0;
+    }
+
+    .ocr-confidence-fill {
+        height: 100%;
+        border-radius: inherit;
+        background: #2563eb;
+    }
+
+    .ocr-detail-panel {
+        margin-top: 0.75rem;
+        border-top: 1px solid #eef2f7;
+        color: #475569;
+        font-size: 0.75rem;
+    }
+
+    .ocr-detail-panel summary {
+        padding: 0.7rem 0;
+        color: #334155;
+        font-weight: 700;
+        cursor: pointer;
+    }
+
+    .ocr-detail-panel summary:focus-visible,
+    .ocr-btn-premium:focus-visible {
+        outline: 3px solid rgba(37, 99, 235, 0.35);
+        outline-offset: 2px;
+    }
+
+    .ocr-line-table-wrap {
+        overflow-x: auto;
+        margin: 0.25rem 0 0.75rem;
+    }
+
+    .ocr-line-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.68rem;
+    }
+
+    .ocr-line-table th,
+    .ocr-line-table td {
+        padding: 0.45rem;
+        border-bottom: 1px solid #eef2f7;
+        text-align: left;
+        vertical-align: top;
+    }
+
+    .ocr-line-table th {
+        color: #64748b;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    .ocr-raw-text {
+        max-height: 220px;
+        overflow: auto;
+        margin: 0;
+        padding: 0.75rem;
+        border-radius: 9px;
+        background: #f8fafc;
+        color: #334155;
+        font-family: inherit;
+        font-size: 0.7rem;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+
+    .ocr-warning-list,
+    .ocr-extra-fields {
+        margin: 0.25rem 0 0.75rem;
+        padding-left: 1.1rem;
+    }
+
+    .ocr-error-message,
+    .ocr-review-message {
+        margin-top: 0.75rem;
+        padding: 0.65rem 0.75rem;
+        border-radius: 9px;
+        font-size: 0.72rem;
+    }
+
+    .ocr-error-message {
+        border: 1px solid #fecaca;
+        background: #fef2f2;
+        color: #b91c1c;
+    }
+
+    .ocr-review-message {
+        border: 1px solid #fde68a;
+        background: #fffbeb;
+        color: #92400e;
+    }
+
+    .ocr-feedback {
+        margin-top: 0.75rem;
+        padding: 0.65rem 0.75rem;
+        border-radius: 9px;
+        font-size: 0.74rem;
+        font-weight: 600;
+    }
+
+    .ocr-feedback.success {
+        border: 1px solid #a7f3d0;
+        background: #ecfdf5;
+        color: #047857;
+    }
+
+    .ocr-feedback.error {
+        border: 1px solid #fecaca;
+        background: #fef2f2;
+        color: #b91c1c;
+    }
+
+    .ocr-feedback[hidden] {
+        display: none;
     }
 
     .ocr-status-badge {
@@ -185,37 +393,6 @@
         border: 1px solid #fee2e2;
     }
 
-    .ocr-metric-grid {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 0.75rem;
-        margin-top: 1rem;
-    }
-
-    .ocr-metric-card {
-        background: #f8fafc;
-        border: 1px solid #f1f5f9;
-        border-radius: 12px;
-        padding: 0.65rem;
-    }
-
-    .ocr-metric-card span {
-        display: block;
-        color: #94a3b8;
-        font-size: 0.6rem;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        margin-bottom: 0.15rem;
-    }
-
-    .ocr-metric-card strong {
-        display: block;
-        color: #1e293b;
-        font-size: 0.85rem;
-        font-weight: 900;
-    }
-
     .ocr-action-bar {
         display: flex;
         gap: 0.5rem;
@@ -234,6 +411,12 @@
         align-items: center;
         gap: 0.3rem;
         text-decoration: none;
+        cursor: pointer;
+    }
+
+    .ocr-btn-premium:disabled {
+        cursor: wait;
+        opacity: 0.65;
     }
 
     .ocr-btn-premium.primary {
@@ -289,7 +472,7 @@
                         </h5>
                         <div class="text-muted" style="font-size: 0.68rem; font-weight:600">{{ ocr_subtitle|default:"Factures, reçus, documents" }}</div>
                     </div>
-                    <span class="badge bg-primary bg-opacity-10 text-primary px-2.5 py-1.5 rounded-pill" style="font-size: 0.6rem; font-weight: 800">IA COMPLIANT</span>
+                    <span class="ocr-widget-badge"><i class="bi bi-stars"></i> Extraction OCR</span>
                 </div>
 
                 <div class="ocr-toolbar mb-3" {% if ocr_hide_type_selector %}style="display:none"{% endif %}>
@@ -329,8 +512,8 @@
         <!-- Right: Scanned History & Live Queue -->
         <div class="ocr-history-container">
             <div class="d-flex justify-content-between align-items-center mb-3">
-                <span class="small fw-800 text-muted text-uppercase" style="font-size: 0.6rem; letter-spacing:0.05em">Historique des numérisations</span>
-                <button class="btn btn-sm text-primary p-0 fw-800" style="font-size: 0.68rem" onclick="fetchOCRHistory('{{ ocr_id|default:'1' }}', '{{ ocr_default_type|default:'' }}')">
+                <span class="small fw-800 text-muted text-uppercase" style="font-size: 0.68rem; letter-spacing:0.05em">Historique des documents</span>
+                <button type="button" class="btn btn-sm text-primary p-0 fw-800" style="font-size: 0.68rem" onclick="fetchOCRHistory('{{ ocr_id|default:'1' }}', '{{ ocr_default_type|default:'' }}')">
                     <i class="bi bi-arrow-clockwise"></i> Actualiser
                 </button>
             </div>
@@ -349,35 +532,164 @@
 if (typeof window.ocrWidgetLoaded === 'undefined') {
     window.ocrWidgetLoaded = true;
 
+    window.escapeOCRHtml = function escapeOCRHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        })[character]);
+    }
+
+    window.formatOCRValue = function formatOCRValue(value) {
+        if (value === null || value === undefined || value === '') return '';
+        return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    }
+
     window.renderOCRItem = function renderOCRItem(doc, widgetId) {
-        const summary = doc.extracted_data?.summary || {};
-        const statusClass = doc.status || 'uploaded';
-        const total = summary.total || '-';
-        const confidence = Math.round(doc.confidence_score || 0);
-        const payload = JSON.stringify(doc.extracted_data || {}).replaceAll("'", "&#39;");
-        const rawText = (doc.raw_text || '').slice(0, 900).replaceAll("'", "&#39;");
+        const extracted = doc.extracted_data || {};
+        const summary = extracted.summary || {};
+        const validStatuses = ['uploaded', 'processing', 'extracted', 'validated', 'failed'];
+        const statusClass = validStatuses.includes(doc.status) ? doc.status : 'uploaded';
+        const confidence = Math.max(0, Math.min(100, Math.round(Number(doc.confidence_score) || 0)));
         const canCreateInvoice = (doc.allowed_actions || []).includes('create_supplier_invoice');
         const canExportInventory = (doc.allowed_actions || []).includes('export_inventory_lines');
-        
-        return `<div class="ocr-item-premium" onclick="showOCRFromData(this)" data-id="${doc.id}">
+        const value = (fieldValue) => {
+            const formatted = window.formatOCRValue(fieldValue);
+            return formatted
+                ? window.escapeOCRHtml(formatted)
+                : '<span class="ocr-data-empty">Non détecté</span>';
+        };
+        const amountValue = (fieldValue) => {
+            const formatted = window.formatOCRValue(fieldValue);
+            const normalized = formatted.replace(/[\s\u00a0\u202f]/g, '').replace(',', '.');
+            if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return value(fieldValue);
+            return window.escapeOCRHtml(new Intl.NumberFormat('fr-FR', {
+                maximumFractionDigits: 2
+            }).format(Number(normalized)));
+        };
+        const dateValue = (fieldValue) => {
+            const formatted = window.formatOCRValue(fieldValue);
+            const match = formatted.match(/^(\d{4})-(\d{2})-(\d{2})/);
+            return match
+                ? window.escapeOCRHtml(`${match[3]}/${match[2]}/${match[1]}`)
+                : value(fieldValue);
+        };
+        const fields = [
+            ['Partenaire', summary.partner_name],
+            ['N° de facture', summary.invoice_number],
+            ['Date de facture', summary.invoice_date],
+            ['Échéance', summary.due_date],
+            ['Sous-total', summary.subtotal],
+            ['Taxes', summary.tax_amount],
+            ['Total', summary.total],
+            ['Devise', extracted.currency]
+        ];
+        const lineArrays = [
+            extracted.line_items,
+            extracted.invoice,
+            extracted.inventory,
+            extracted.bank_statement
+        ];
+        const lines = lineArrays.find((items) => Array.isArray(items) && items.length) || [];
+        const lineColumns = [...new Set(lines.flatMap((line) =>
+            line && typeof line === 'object' ? Object.keys(line) : []
+        ))].slice(0, 5);
+        const warnings = Array.isArray(extracted.ocr?.warnings) ? extracted.ocr.warnings : [];
+        const extraFields = Object.entries(extracted.fields || {}).filter(([, fieldValue]) =>
+            fieldValue !== null && fieldValue !== undefined && fieldValue !== ''
+        );
+        const rawText = String(doc.raw_text || '');
+        const rawTextLimit = 8000;
+        const rawTextPreview = rawText.slice(0, rawTextLimit);
+        const qualityScore = Number(extracted.quality?.score);
+        const qualityLabel = Number.isFinite(qualityScore) ? `${qualityScore}%` : '';
+        const docId = window.escapeOCRHtml(doc.id);
+        const filename = window.escapeOCRHtml(doc.filename || 'Document sans nom');
+        const lineTable = lines.length && lineColumns.length
+            ? `<div class="ocr-line-table-wrap"><table class="ocr-line-table">
+                <thead><tr>${lineColumns.map((column) => `<th>${window.escapeOCRHtml(column)}</th>`).join('')}</tr></thead>
+                <tbody>${lines.slice(0, 8).map((line) => `<tr>${lineColumns.map((column) =>
+                    `<td>${value(line?.[column])}</td>`
+                ).join('')}</tr>`).join('')}</tbody>
+            </table>${lines.length > 8 ? `<div class="text-muted mt-1">8 lignes affichées sur ${lines.length}.</div>` : ''}</div>`
+            : lines.length
+                ? `<ul class="ocr-extra-fields">${lines.slice(0, 8).map((line) => `<li>${value(line)}</li>`).join('')}</ul>`
+                : '<p class="text-muted mb-2">Aucune ligne détectée.</p>';
+        const errorPanel = doc.error_message
+            ? `<div class="ocr-error-message"><strong>Traitement incomplet :</strong> ${window.escapeOCRHtml(doc.error_message)}</div>`
+            : '';
+        const reviewPanel = extracted.quality?.needs_review
+            ? `<div class="ocr-review-message">Certaines informations sont absentes ou incertaines. Vérifiez les données avant de créer la facture.</div>`
+            : '';
+
+        return `<article class="ocr-item-premium" data-id="${docId}">
             <div class="d-flex justify-content-between align-items-start gap-2">
                 <div class="overflow-hidden">
-                    <div class="fw-900 text-dark text-truncate" style="max-width: 280px; font-size: 0.85rem">${doc.filename}</div>
-                    <div class="text-muted" style="font-size: 0.68rem; font-weight: 600"><i class="bi bi-file-earmark-text me-1"></i>${doc.document_type_label || doc.document_type}</div>
+                    <div class="ocr-document-title">${filename}</div>
+                    <div class="ocr-document-meta">
+                        <span><i class="bi bi-file-earmark-text me-1"></i>${window.escapeOCRHtml(doc.document_type_label || doc.document_type || 'Document')}</span>
+                        <span>${window.escapeOCRHtml(doc.created_at || '')}</span>
+                    </div>
                 </div>
-                <span class="ocr-status-badge ${statusClass}">${doc.status_label || statusClass}</span>
+                <span class="ocr-status-badge ${statusClass}">${window.escapeOCRHtml(doc.status_label || statusClass)}</span>
             </div>
-            <div class="ocr-metric-grid">
-                <div class="ocr-metric-card"><span>Total</span><strong>${total}</strong></div>
-                <div class="ocr-metric-card"><span>Confiance</span><strong>${confidence}%</strong></div>
+
+            <div class="ocr-data-grid">
+                ${fields.map(([label, fieldValue]) => `<div class="ocr-data-field ${label === 'Total' ? 'total' : ''}">
+                    <span>${label}</span><strong>${['Sous-total', 'Taxes', 'Total'].includes(label)
+                        ? amountValue(fieldValue)
+                        : ['Date de facture', 'Échéance'].includes(label)
+                            ? dateValue(fieldValue)
+                            : value(fieldValue)}</strong>
+                </div>`).join('')}
+                <div class="ocr-data-field">
+                    <span>Lignes détectées</span><strong>${lines.length}</strong>
+                </div>
             </div>
+
+            <div class="ocr-confidence" aria-label="Confiance OCR : ${confidence}%">
+                <span>Confiance <strong>${confidence}%</strong></span>
+                <div class="ocr-confidence-track"><div class="ocr-confidence-fill" style="width:${confidence}%"></div></div>
+                ${qualityLabel ? `<span>Qualité ${window.escapeOCRHtml(qualityLabel)}</span>` : ''}
+            </div>
+
+            <div class="ocr-extraction-meta">
+                ${extracted.ocr?.engine ? `<span>Moteur : ${window.escapeOCRHtml(extracted.ocr.engine)}</span>` : ''}
+                ${extracted.ocr?.pages_processed ? `<span>${window.escapeOCRHtml(extracted.ocr.pages_processed)} page(s)</span>` : ''}
+            </div>
+
+            ${errorPanel}
+            ${reviewPanel}
+
+            <details class="ocr-detail-panel">
+                <summary>Voir les lignes, champs complémentaires et texte OCR</summary>
+                <div><strong>Lignes extraites (${lines.length})</strong>${lineTable}</div>
+                ${extraFields.length ? `<div><strong>Autres champs</strong><ul class="ocr-extra-fields">${extraFields.map(([key, fieldValue]) =>
+                    `<li><strong>${window.escapeOCRHtml(key)} :</strong> ${value(fieldValue)}</li>`
+                ).join('')}</ul></div>` : ''}
+                ${Array.isArray(extracted.risks) && extracted.risks.length
+                    ? `<div><strong>Points à vérifier</strong><ul class="ocr-warning-list">${extracted.risks.map((risk) =>
+                        `<li>${value(risk)}</li>`
+                    ).join('')}</ul></div>` : ''}
+                ${warnings.length
+                    ? `<div><strong>Avertissements OCR</strong><ul class="ocr-warning-list">${warnings.map((warning) =>
+                        `<li>${value(warning)}</li>`
+                    ).join('')}</ul></div>` : ''}
+                ${rawText
+                    ? `<div><strong>Texte reconnu</strong><pre class="ocr-raw-text">${window.escapeOCRHtml(rawTextPreview)}${rawText.length > rawTextLimit ? '\n\n[Texte tronqué dans l’aperçu]' : ''}</pre></div>`
+                    : '<p class="text-muted mb-0">Aucun texte reconnu.</p>'}
+            </details>
+
+            <div class="ocr-feedback" data-ocr-feedback hidden role="status" aria-live="polite"></div>
             <div class="ocr-action-bar">
-                ${canCreateInvoice ? `<button class="ocr-btn-premium success" onclick="event.stopPropagation(); createInvoiceFromOCR('${doc.id}', 'supplier', this)"><i class="bi bi-file-earmark-plus"></i> Créer facture</button>` : ''}
-                <button class="ocr-btn-premium primary" onclick="event.stopPropagation(); validateOCR('${doc.id}', this)"><i class="bi bi-check2"></i> Valider</button>
-                <button class="ocr-btn-premium warning" onclick="event.stopPropagation(); retryOCR('${doc.id}', this)"><i class="bi bi-arrow-clockwise"></i> Relancer</button>
-                ${canExportInventory ? `<button class="ocr-btn-premium primary" onclick="event.stopPropagation(); exportOCRLines('${doc.id}', this)"><i class="bi bi-download"></i> Export CSV</button>` : ''}
+                ${canCreateInvoice ? `<button type="button" class="ocr-btn-premium success" onclick="createInvoiceFromOCR('${docId}', 'supplier', this)"><i class="bi bi-file-earmark-plus"></i> Créer facture brouillon</button>` : ''}
+                <button type="button" class="ocr-btn-premium primary" onclick="validateOCR('${docId}', this)"><i class="bi bi-check2"></i> Valider</button>
+                <button type="button" class="ocr-btn-premium warning" onclick="retryOCR('${docId}', this)"><i class="bi bi-arrow-clockwise"></i> Relancer l’OCR</button>
+                ${canExportInventory ? `<button type="button" class="ocr-btn-premium primary" onclick="exportOCRLines('${docId}', this)"><i class="bi bi-download"></i> Export CSV</button>` : ''}
             </div>
-        </div>`;
+        </article>`;
     }
 
     window.fetchOCRHistory = async function fetchOCRHistory(widgetId, filterType) {
@@ -441,7 +753,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         tempItem.innerHTML = `<div class="d-flex align-items-center gap-3">
             <span class="spinner-border spinner-border-sm text-primary" style="width: 1.25rem; height: 1.25rem;"></span>
             <div>
-                <div class="fw-900 text-dark" style="font-size: 0.85rem">${file.name}</div>
+                <div class="fw-900 text-dark" style="font-size: 0.85rem">${window.escapeOCRHtml(file.name)}</div>
                 <div class="text-muted" style="font-size: 0.68rem; font-weight:600">Extraction OCR intelligente en cours...</div>
             </div>
         </div>`;
@@ -467,48 +779,30 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
                     }
                 }
             } else {
-                tempItem.innerHTML = `<i class="bi bi-exclamation-circle-fill text-danger"></i><div>${data.error || 'Erreur OCR'}</div>`;
+                tempItem.textContent = data.error || 'Erreur OCR';
+                tempItem.classList.add('ocr-error-message');
             }
         } catch (e) {
-            tempItem.innerHTML = `<i class="bi bi-exclamation-circle-fill text-danger"></i><div>Erreur réseau OCR</div>`;
+            console.error('OCR upload failed:', e);
+            tempItem.textContent = 'Erreur réseau OCR. Vérifiez la connexion puis réessayez.';
+            tempItem.classList.add('ocr-error-message');
         } finally {
             input.value = '';
         }
     }
 
-    window.showOCRFromData = async function showOCRFromData(el) {
-        const id = el.dataset.id;
-        if (!id) return;
-        try {
-            const resp = await fetch(`/ai/api/ocr/documents/${id}/`);
-            const data = await resp.json();
-            if (!data.document) return;
-            const doc = data.document;
-            
-            // If the chat function exists (we are on AI Advisor), use it
-            if (typeof showOCRFromPayload === 'function') {
-                showOCRFromPayload(
-                    encodeURIComponent(JSON.stringify(doc.extracted_data || {})),
-                    encodeURIComponent(doc.raw_text || ''),
-                    encodeURIComponent(doc.filename || ''),
-                    doc.status_label || doc.status || '',
-                    doc.confidence_score || '0'
-                );
-            } else {
-                // Otherwise show a simple alert or a modal if you prefer. 
-                // A better fallback is to alert the summary.
-                const summary = doc.extracted_data?.summary || {};
-                alert(`Document: ${doc.filename}\nPartenaire: ${summary.partner_name || '-'}\nTotal: ${summary.total || '-'}`);
-            }
-        } catch (e) {
-            console.error("Impossible de charger le détail OCR", e);
-        }
+    window.showOCRFeedback = function showOCRFeedback(id, message, type = 'success') {
+        const feedback = document.querySelector(`.ocr-item-premium[data-id="${id}"] [data-ocr-feedback]`);
+        if (!feedback) return;
+        feedback.className = `ocr-feedback ${type}`;
+        feedback.textContent = message;
+        feedback.hidden = false;
     }
 
     window.validateOCR = async function validateOCR(id, button) {
         await runOCRValidation(id, { create_invoice: false }, button, (data) => {
-            if (typeof addMessage === 'function') addMessage(`Document OCR **${data.document.filename}** validé.`, 'ai');
             refreshOCRCard(id, data.document);
+            showOCRFeedback(id, 'Document marqué comme validé.');
         });
     }
 
@@ -518,19 +812,15 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             invoice_type: invoiceType
         }, button, (data) => {
             const inv = data.invoice;
-            if (typeof addMessage === 'function') {
-                if (inv) {
-                    addMessage(`Facture brouillon créée depuis OCR.\n\n**N° :** ${inv.invoice_number}\n\n**Partenaire :** ${inv.partner_name}\n\n**Total :** ${inv.total} ${inv.currency}`, 'ai');
-                } else {
-                    addMessage("Document OCR validé, mais aucune facture n'a été créée.", 'ai');
-                }
-            } else {
-                if (inv) {
-                    alert(`Facture créée avec succès! (N° ${inv.invoice_number})`);
-                    location.reload();
-                }
-            }
             refreshOCRCard(id, data.document);
+            if (inv) {
+                showOCRFeedback(
+                    id,
+                    `Facture brouillon ${inv.invoice_number} créée — ${inv.partner_name}, ${inv.total} ${inv.currency}.`
+                );
+            } else {
+                showOCRFeedback(id, "Document validé, mais aucune facture n'a été créée.", 'error');
+            }
         });
     }
 
@@ -548,12 +838,13 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             const data = await resp.json();
             if (data.document) {
                 refreshOCRCard(id, data.document);
-                if (typeof addMessage === 'function') addMessage(`OCR relancé pour **${data.document.filename}**. Statut : **${data.document.status_label}**.`, 'ai');
+                showOCRFeedback(id, `OCR relancé. Statut : ${data.document.status_label || data.document.status}.`);
             } else {
-                if (typeof addMessage === 'function') addMessage(data.error || "Impossible de relancer l'OCR.", 'ai');
+                showOCRFeedback(id, data.error || "Impossible de relancer l'OCR.", 'error');
             }
         } catch (e) {
-            if (typeof addMessage === 'function') addMessage("Erreur réseau pendant la relance OCR.", 'ai');
+            console.error('OCR retry failed:', e);
+            showOCRFeedback(id, "Erreur réseau pendant la relance OCR.", 'error');
         } finally {
             if (button) {
                 button.disabled = false;
@@ -627,13 +918,13 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             });
             const data = await resp.json();
             if (!resp.ok) {
-                if (typeof addMessage === 'function') addMessage(data.error || "Action OCR impossible.", 'ai');
-                else alert(data.error || "Action OCR impossible.");
+                showOCRFeedback(id, data.error || "Action OCR impossible.", 'error');
                 return;
             }
             onSuccess(data);
         } catch (e) {
-            if (typeof addMessage === 'function') addMessage("Erreur réseau pendant l'action OCR.", 'ai');
+            console.error('OCR action failed:', e);
+            showOCRFeedback(id, "Erreur réseau pendant l'action OCR. Vérifiez la connexion et réessayez.", 'error');
         } finally {
             if (button) {
                 button.disabled = false;
