@@ -23,7 +23,7 @@ from allauth.account.utils import send_email_confirmation
 
 
 def register_view(request):
-    """User Registration View"""
+    """User Registration View connect"""
     if request.user.is_authenticated:
         return redirect('dashboard')
     
