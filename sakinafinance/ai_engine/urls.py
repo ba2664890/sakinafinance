@@ -13,6 +13,7 @@ urlpatterns = [
     path('api/knowledge/upload/', views.api_upload_knowledge, name='api_upload_knowledge'),
     path('api/ocr/documents/', views.api_ocr_documents, name='api_ocr_documents'),
     path('api/ocr/documents/<uuid:document_id>/', views.api_ocr_document_detail, name='api_ocr_document_detail'),
+    path('api/ocr/documents/<uuid:document_id>/invoice-preview/', views.api_ocr_invoice_preview, name='api_ocr_invoice_preview'),
     path('api/ocr/documents/<uuid:document_id>/validate/', views.api_ocr_validate_document, name='api_ocr_validate_document'),
     path('api/rag-test/', views.api_test_rag_service, name='api_test_rag_service'),
 ]

@@ -410,6 +410,7 @@ OCR_OPENAI_MODEL = os.getenv('OCR_OPENAI_MODEL', 'gpt-4o-mini')
 OCR_MAX_PDF_PAGES = int(os.getenv('OCR_MAX_PDF_PAGES', 6))
 OCR_MIN_PDF_TEXT_CHARS = int(os.getenv('OCR_MIN_PDF_TEXT_CHARS', 160))
 OCR_TESSERACT_LANGUAGES = os.getenv('OCR_TESSERACT_LANGUAGES', 'fra+eng')
+OCR_TESSERACT_TIMEOUT = int(os.getenv('OCR_TESSERACT_TIMEOUT', 45))
 
 # ChromaDB — Vector Store persistence path
 CHROMA_DB_PATH = str(BASE_DIR / 'chroma_db')

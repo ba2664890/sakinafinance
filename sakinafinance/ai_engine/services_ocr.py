@@ -24,9 +24,11 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import requests
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from PIL import Image, ImageOps
 
@@ -35,7 +37,7 @@ try:
 except ImportError:  # pragma: no cover - depends on deployment environment
     PdfReader = None
 
-from sakinafinance.accounting.models import Invoice
+from sakinafinance.accounting.models import Account, Invoice, InvoiceLine, Journal, Transaction, TransactionLine
 from .models import DocumentOCR
 
 logger = logging.getLogger("sakinafinance")
@@ -355,6 +357,9 @@ class OCRService:
         image = image.convert("L")
         image = ImageOps.autocontrast(image)
         width, height = image.size
+        if max(width, height) > 3000:
+            image.thumbnail((3000, 3000), Image.Resampling.LANCZOS)
+            width, height = image.size
         # Only double the size if the image is very small (max dimension < 1000px)
         if max(width, height) < 1000:
             image = image.resize((width * 2, height * 2), Image.Resampling.LANCZOS)
@@ -493,13 +498,12 @@ class OCRService:
     def _ocr_with_tesseract(self, image_path: Path) -> str:
         try:
             languages = getattr(settings, "OCR_TESSERACT_LANGUAGES", "fra+eng")
-            # Use PSM 3 (Fully automatic) and limit timeout to 20s for Gunicorn worker protection
             result = subprocess.run(
                 ["tesseract", str(image_path), "stdout", "-l", languages, "--psm", "3"],
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=20,
+                timeout=getattr(settings, "OCR_TESSERACT_TIMEOUT", 45),
             )
             return result.stdout.strip()
         except Exception as exc:
@@ -605,7 +609,12 @@ Schema:
 """
             payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0, "maxOutputTokens": 4096}}
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
-            response = requests.post(url, params={"key": self.gemini_api_key}, json=payload, timeout=60)
+            response = requests.post(
+                url,
+                headers={"x-goog-api-key": self.gemini_api_key},
+                json=payload,
+                timeout=60,
+            )
             response.raise_for_status()
             raw = self._extract_gemini_text(response.json())
             return self._parse_json_object(raw)
@@ -644,9 +653,20 @@ Schema:
     def _to_decimal(self, value: str | None) -> Decimal | None:
         if not value:
             return None
-        cleaned = value.replace("\u00a0", " ").replace(" ", "").replace(".", "")
-        if "," in cleaned and "." not in cleaned:
-            cleaned = cleaned.replace(",", ".")
+        cleaned = re.sub(r"[\s\u00a0\u202f]", "", value)
+        comma_index = cleaned.rfind(",")
+        dot_index = cleaned.rfind(".")
+        if comma_index >= 0 and dot_index >= 0:
+            decimal_separator = "," if comma_index > dot_index else "."
+            thousands_separator = "." if decimal_separator == "," else ","
+            cleaned = cleaned.replace(thousands_separator, "").replace(decimal_separator, ".")
+        elif comma_index >= 0:
+            decimal_digits = len(cleaned) - comma_index - 1
+            cleaned = cleaned.replace(",", "." if decimal_digits in {1, 2} else "")
+        elif dot_index >= 0:
+            decimal_digits = len(cleaned) - dot_index - 1
+            if decimal_digits not in {1, 2}:
+                cleaned = cleaned.replace(".", "")
         try:
             return Decimal(cleaned).quantize(Decimal("0.01"))
         except (InvalidOperation, ValueError):
@@ -785,41 +805,317 @@ Schema:
             "needs_review": score < 70,
         }
 
-    def create_invoice_from_ocr(self, document: DocumentOCR, invoice_type: str = Invoice.InvoiceType.SUPPLIER) -> Invoice:
-        data = document.extracted_data or {}
-        summary = data.get("summary", {})
-        invoice_number = summary.get("invoice_number") or f"OCR-{str(document.id)[:8]}"
-        invoice_date = self._date_or_today(summary.get("invoice_date"))
-        due_date = self._date_or_today(summary.get("due_date"), default=invoice_date + timedelta(days=30))
-        total = self._to_decimal(str(summary.get("total") or "0")) or Decimal("0.00")
-        tax_amount = self._to_decimal(str(summary.get("tax_amount") or "0")) or Decimal("0.00")
-        subtotal = self._to_decimal(str(summary.get("subtotal") or "")) or max(total - tax_amount, Decimal("0.00"))
-
-        original_number = invoice_number
-        i = 2
-        while Invoice.objects.filter(company=document.company, invoice_number=invoice_number).exists():
-            invoice_number = f"{original_number}-{i}"
-            i += 1
-
-        invoice = Invoice.objects.create(
-            company=document.company,
-            invoice_number=invoice_number,
-            invoice_type=invoice_type,
-            partner_name=summary.get("partner_name") or "Partenaire OCR",
-            invoice_date=invoice_date,
-            due_date=due_date,
-            subtotal=subtotal,
-            tax_amount=tax_amount,
-            total=total,
-            amount_due=total,
-            currency=data.get("currency") or "XOF",
-            status=Invoice.InvoiceStatus.DRAFT,
-            notes=f"Créée depuis OCR : {document.filename}",
+    def suggest_accounting_mapping(self, document: DocumentOCR) -> dict[str, Any]:
+        """Suggest company accounts for an invoice; callers must present them for confirmation."""
+        accounts = list(
+            Account.objects.filter(company=document.company, is_active=True)
+            .order_by("code")
+            .values("code", "name", "account_class", "account_type")[:200]
         )
-        document.linked_invoice = invoice
-        document.status = DocumentOCR.Status.VALIDATED
-        document.save(update_fields=["linked_invoice", "status"])
-        return invoice
+        if not self.gemini_api_key:
+            return {"suggestion": {}, "message": "Clé Gemini absente ; choisissez les comptes manuellement."}
+        if not accounts:
+            return {"suggestion": {}, "message": "Aucun compte actif disponible pour cette société."}
+
+        data = document.extracted_data or {}
+        prompt = (
+            "Tu aides à préparer une écriture d'achat SYSCOHADA à partir d'une facture. "
+            "Propose uniquement des comptes présents dans le catalogue fourni; n'invente jamais de code. "
+            "Réponds uniquement en JSON strict avec expense_account_code, tax_account_code, "
+            "supplier_account_code et reason. expense_account_code doit être une charge (classe 6), "
+            "un stock (classe 3) ou une immobilisation (classe 2); tax_account_code un compte de TVA "
+            "déductible de classe 4; supplier_account_code un fournisseur de classe 4 au passif. "
+            "Si aucune correspondance n'est fiable, retourne null pour le code concerné.\n\n"
+            f"Résumé OCR : {json.dumps(data.get('summary', {}), ensure_ascii=False)}\n"
+            f"Lignes OCR : {json.dumps(data.get('line_items') or data.get('invoice') or [], ensure_ascii=False)[:6000]}\n"
+            f"Texte OCR : {(document.raw_text or '')[:6000]}\n"
+            f"Catalogue de comptes : {json.dumps(accounts, ensure_ascii=False)}\n"
+            'Format: {"expense_account_code":null,"tax_account_code":null,'
+            '"supplier_account_code":null,"reason":""}'
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
+        try:
+            response = requests.post(
+                url,
+                headers={"x-goog-api-key": self.gemini_api_key},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0, "maxOutputTokens": 512},
+                },
+                timeout=30,
+            )
+            response.raise_for_status()
+            suggestion = self._parse_json_object(self._extract_gemini_text(response.json()))
+        except requests.RequestException as exc:
+            logger.warning("Gemini accounting suggestion failed: %s", exc)
+            return {"suggestion": {}, "message": "Suggestion IA indisponible ; choisissez les comptes manuellement."}
+        except ValueError as exc:
+            logger.warning("Gemini accounting suggestion returned invalid data: %s", exc)
+            return {"suggestion": {}, "message": "Suggestion IA illisible ; choisissez les comptes manuellement."}
+
+        account_by_code = {account["code"]: account for account in accounts}
+        expense_code = suggestion.get("expense_account_code")
+        tax_code = suggestion.get("tax_account_code")
+        supplier_code = suggestion.get("supplier_account_code")
+        expense = account_by_code.get(str(expense_code)) if expense_code else None
+        tax = account_by_code.get(str(tax_code)) if tax_code else None
+        supplier = account_by_code.get(str(supplier_code)) if supplier_code else None
+        verified = {
+            "expense_account_code": expense["code"] if expense and expense["account_class"] in {"2", "3", "6"} else None,
+            "tax_account_code": tax["code"] if tax and tax["account_class"] == "4" else None,
+            "supplier_account_code": supplier["code"] if supplier and supplier["account_class"] == "4" and supplier["account_type"] == Account.AccountType.LIABILITY else None,
+            "reason": str(suggestion.get("reason") or "")[:500],
+        }
+        return {
+            "suggestion": verified,
+            "message": "" if any(verified[key] for key in ("expense_account_code", "supplier_account_code")) else "Aucune suggestion fiable ; choisissez les comptes manuellement.",
+        }
+
+    def create_invoice_from_ocr(
+        self,
+        document: DocumentOCR,
+        invoice_data: dict[str, Any],
+        accounting_data: dict[str, Any],
+        user,
+        invoice_type: str = Invoice.InvoiceType.SUPPLIER,
+    ) -> tuple[Invoice, Transaction]:
+        data = document.extracted_data or {}
+        if document.linked_invoice_id:
+            raise ValueError("Une facture est déjà liée à ce document OCR.")
+        if invoice_type not in {Invoice.InvoiceType.CUSTOMER, Invoice.InvoiceType.SUPPLIER}:
+            raise ValueError("Type de facture invalide.")
+
+        required_fields = {
+            "partner_name": "Partenaire",
+            "invoice_number": "Numéro de facture",
+            "invoice_date": "Date de facture",
+            "due_date": "Date d'échéance",
+            "subtotal": "Sous-total",
+            "tax_amount": "Montant de taxe",
+            "total": "Total",
+            "currency": "Devise",
+        }
+        missing = [
+            label for field, label in required_fields.items()
+            if invoice_data.get(field) is None or not str(invoice_data.get(field, "")).strip()
+        ]
+        if missing:
+            raise ValueError(f"Complétez les champs obligatoires : {', '.join(missing)}.")
+
+        try:
+            invoice_date = date.fromisoformat(str(invoice_data["invoice_date"]))
+            due_date = date.fromisoformat(str(invoice_data["due_date"]))
+        except ValueError as exc:
+            raise ValueError("Les dates de facture et d'échéance doivent être valides.") from exc
+        if due_date < invoice_date:
+            raise ValueError("La date d'échéance ne peut pas précéder la date de facture.")
+
+        def required_amount(field: str, label: str) -> Decimal:
+            raw = str(invoice_data.get(field, "")).strip().replace(" ", "").replace(",", ".")
+            try:
+                amount = Decimal(raw).quantize(Decimal("0.01"))
+            except (InvalidOperation, ValueError) as exc:
+                raise ValueError(f"Le champ « {label} » doit contenir un montant valide.") from exc
+            if not amount.is_finite() or amount < 0:
+                raise ValueError(f"Le champ « {label} » doit être un montant positif ou nul.")
+            return amount
+
+        subtotal = required_amount("subtotal", "Sous-total")
+        tax_amount = required_amount("tax_amount", "Montant de taxe")
+        total = required_amount("total", "Total")
+        if total <= 0:
+            raise ValueError("Le total de la facture doit être supérieur à zéro.")
+        if subtotal + tax_amount != total:
+            raise ValueError("Le total doit être égal au sous-total plus les taxes.")
+
+        company = document.company
+        journal_type = Journal.JournalType.PURCHASES if invoice_type == Invoice.InvoiceType.SUPPLIER else Journal.JournalType.SALES
+        try:
+            journal_id = UUID(str(accounting_data.get("journal_id")))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("Sélectionnez un journal actif du type correspondant à la facture.") from exc
+        try:
+            journal = Journal.objects.get(
+                id=journal_id,
+                company=company,
+                journal_type=journal_type,
+                is_active=True,
+            )
+        except (Journal.DoesNotExist, ValueError, TypeError) as exc:
+            raise ValueError("Sélectionnez un journal actif du type correspondant à la facture.") from exc
+
+        account_fields = ["main_account_id", "partner_account_id"]
+        if tax_amount > 0:
+            account_fields.append("tax_account_id")
+        try:
+            account_ids = {
+                field: UUID(str(accounting_data.get(field)))
+                for field in account_fields
+            }
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("Sélectionnez les comptes de charge/produit, partenaire et taxe si applicable.") from exc
+        accounts = {
+            account.id: account
+            for account in Account.objects.filter(company=company, is_active=True, id__in=account_ids.values())
+        }
+        selected_accounts = [accounts.get(account_id) for account_id in account_ids.values()]
+        if any(account is None for account in selected_accounts):
+            raise ValueError("Un compte sélectionné est invalide ou n'appartient pas à cette société.")
+        main_account = accounts[account_ids["main_account_id"]]
+        partner_account = accounts[account_ids["partner_account_id"]]
+        tax_account = accounts.get(account_ids["tax_account_id"]) if tax_amount > 0 else None
+
+        allowed_main_classes = {"2", "3", "6"} if invoice_type == Invoice.InvoiceType.SUPPLIER else {"7"}
+        expected_partner_type = Account.AccountType.LIABILITY if invoice_type == Invoice.InvoiceType.SUPPLIER else Account.AccountType.ASSET
+        expected_tax_type = Account.AccountType.ASSET if invoice_type == Invoice.InvoiceType.SUPPLIER else Account.AccountType.LIABILITY
+        if main_account.account_class not in allowed_main_classes:
+            raise ValueError("Le compte de charge/produit n'est pas cohérent avec le type de facture.")
+        if partner_account.account_class != "4" or partner_account.account_type != expected_partner_type:
+            raise ValueError("Le compte client/fournisseur doit être un compte de tiers de classe 4 approprié.")
+        if tax_account and (tax_account.account_class != "4" or tax_account.account_type != expected_tax_type):
+            raise ValueError("Le compte de taxe doit être un compte de tiers de classe 4 approprié.")
+
+        invoice_number = str(invoice_data["invoice_number"]).strip()[:50]
+        original_number = invoice_number
+        suffix = 2
+        while Invoice.objects.filter(company=company, invoice_number=invoice_number).exists():
+            invoice_number = f"{original_number[:45]}-{suffix}"
+            suffix += 1
+
+        partner_name = str(invoice_data["partner_name"]).strip()[:255]
+        currency = str(invoice_data["currency"]).strip().upper()
+        if not partner_name:
+            raise ValueError("Le nom du partenaire est obligatoire.")
+        if len(currency) != 3:
+            raise ValueError("La devise doit être un code de trois lettres, par exemple XOF.")
+
+        line_items = data.get("line_items") or data.get("invoice") or []
+        if not isinstance(line_items, list):
+            line_items = []
+
+        with transaction.atomic():
+            entry_reference = f"OCR-{invoice_number}"[:50]
+            entry = Transaction.objects.create(
+                company=company,
+                journal=journal,
+                reference=entry_reference,
+                date=invoice_date,
+                description=f"Facture {invoice_number} — {partner_name}",
+                total_debit=total,
+                total_credit=total,
+                currency=currency,
+                status=Transaction.TransactionStatus.PENDING,
+                created_by=user,
+                source_document="ocr_document",
+                source_id=str(document.id),
+            )
+            if invoice_type == Invoice.InvoiceType.SUPPLIER:
+                if subtotal > 0:
+                    TransactionLine.objects.create(
+                        transaction=entry,
+                        account=main_account,
+                        debit=subtotal,
+                        credit=Decimal("0.00"),
+                        description=f"Charge facture {invoice_number}",
+                        partner_name=partner_name,
+                    )
+                if tax_amount > 0:
+                    TransactionLine.objects.create(
+                        transaction=entry,
+                        account=tax_account,
+                        debit=tax_amount,
+                        credit=Decimal("0.00"),
+                        description=f"TVA déductible facture {invoice_number}",
+                        partner_name=partner_name,
+                    )
+                TransactionLine.objects.create(
+                    transaction=entry,
+                    account=partner_account,
+                    debit=Decimal("0.00"),
+                    credit=total,
+                    description=f"Fournisseur facture {invoice_number}",
+                    partner_name=partner_name,
+                )
+            else:
+                TransactionLine.objects.create(
+                    transaction=entry,
+                    account=partner_account,
+                    debit=total,
+                    credit=Decimal("0.00"),
+                    description=f"Client facture {invoice_number}",
+                    partner_name=partner_name,
+                )
+                if tax_amount > 0:
+                    TransactionLine.objects.create(
+                        transaction=entry,
+                        account=tax_account,
+                        debit=Decimal("0.00"),
+                        credit=tax_amount,
+                        description=f"TVA collectée facture {invoice_number}",
+                        partner_name=partner_name,
+                    )
+                if subtotal > 0:
+                    TransactionLine.objects.create(
+                        transaction=entry,
+                        account=main_account,
+                        debit=Decimal("0.00"),
+                        credit=subtotal,
+                        description=f"Produit facture {invoice_number}",
+                        partner_name=partner_name,
+                    )
+
+            invoice = Invoice.objects.create(
+                company=company,
+                invoice_number=invoice_number,
+                invoice_type=invoice_type,
+                partner_name=partner_name,
+                invoice_date=invoice_date,
+                due_date=due_date,
+                subtotal=subtotal,
+                tax_amount=tax_amount,
+                total=total,
+                amount_due=total,
+                currency=currency,
+                status=Invoice.InvoiceStatus.DRAFT,
+                transaction=entry,
+                notes=f"Créée depuis OCR : {document.filename}",
+            )
+            for item in line_items:
+                if not isinstance(item, dict):
+                    continue
+                description = str(item.get("description") or item.get("label") or "").strip()
+                if not description:
+                    continue
+                quantity = self._to_decimal(str(item.get("quantity") or "1")) or Decimal("1.00")
+                unit_price = self._to_decimal(str(item.get("unit_price") or "0")) or Decimal("0.00")
+                line_total = self._to_decimal(str(item.get("total") or "0")) or Decimal("0.00")
+                InvoiceLine.objects.create(
+                    invoice=invoice,
+                    description=description[:255],
+                    quantity=quantity,
+                    unit_price=unit_price,
+                    total=line_total,
+                    revenue_account=main_account,
+                )
+
+            corrected_data = dict(data)
+            corrected_summary = dict(corrected_data.get("summary") or {})
+            corrected_summary.update({
+                "partner_name": partner_name,
+                "invoice_number": invoice_number,
+                "invoice_date": invoice_date.isoformat(),
+                "due_date": due_date.isoformat(),
+                "subtotal": str(subtotal),
+                "tax_amount": str(tax_amount),
+                "total": str(total),
+            })
+            corrected_data["summary"] = corrected_summary
+            corrected_data["currency"] = currency
+            document.extracted_data = corrected_data
+            document.linked_invoice = invoice
+            document.status = DocumentOCR.Status.VALIDATED
+            document.save(update_fields=["extracted_data", "linked_invoice", "status"])
+        return invoice, entry
 
     def _date_or_today(self, value: str | None, default: date | None = None) -> date:
         if isinstance(value, date):

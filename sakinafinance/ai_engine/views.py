@@ -14,7 +14,7 @@ from .models import (
     KnowledgeDocument, KnowledgeChunk, ChatSession, ChatMessage, DocumentOCR
 )
 from .services_rag import RAGService
-from sakinafinance.accounting.models import Transaction, TransactionLine, Invoice
+from sakinafinance.accounting.models import Account, Invoice, Journal, Transaction, TransactionLine
 from django.db.models import Sum, Count, Q
 from decimal import Decimal
 import logging
@@ -705,6 +705,50 @@ def api_ocr_document_detail(request, document_id):
 
 
 @login_required
+@require_http_methods(["GET"])
+def api_ocr_invoice_preview(request, document_id):
+    """Return OCR invoice data, active purchase accounts, journals, and verified AI suggestions."""
+    company = _get_company(request)
+    if not company:
+        return JsonResponse({'error': 'Aucune entreprise associée'}, status=400)
+
+    doc = get_object_or_404(DocumentOCR, id=document_id, company=company)
+    if doc.linked_invoice_id:
+        return JsonResponse({'error': 'Une facture est déjà liée à ce document OCR.'}, status=409)
+    if doc.document_type not in {
+        DocumentOCR.DocumentType.INVOICE,
+        DocumentOCR.DocumentType.SUPPLIER_INVOICE,
+        DocumentOCR.DocumentType.RECEIPT,
+    }:
+        return JsonResponse({'error': 'Ce document ne peut pas être converti en facture.'}, status=400)
+
+    from .services_ocr import OCRService
+
+    service = OCRService()
+    mapping = service.suggest_accounting_mapping(doc)
+
+    return JsonResponse({
+        'document': _serialize_ocr_document(doc),
+        'accounts': list(
+            Account.objects.filter(company=company, is_active=True)
+            .order_by('code')
+            .values('id', 'code', 'name', 'account_class', 'account_type')[:200]
+        ),
+        'journals': list(
+            Journal.objects.filter(
+                company=company,
+                is_active=True,
+                journal_type=Journal.JournalType.PURCHASES,
+            )
+            .order_by('code')
+            .values('id', 'code', 'name', 'journal_type')
+        ),
+        'suggestion': mapping.get('suggestion', {}),
+        'suggestion_message': mapping.get('message', ''),
+    })
+
+
+@login_required
 @require_http_methods(["POST"])
 def api_ocr_validate_document(request, document_id):
     """API OCR: valide les données extraites et peut créer une facture brouillon."""
@@ -714,24 +758,38 @@ def api_ocr_validate_document(request, document_id):
 
     doc = get_object_or_404(DocumentOCR, id=document_id, company=company)
     body = _json_body(request)
-    if body is None:
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    if not isinstance(body, dict):
+        return JsonResponse({'error': 'Le corps de la requête doit être un objet JSON.'}, status=400)
 
-    if body.get('extracted_data'):
-        doc.extracted_data = body['extracted_data']
+    extracted_data = body.get('extracted_data')
+    if extracted_data is not None and not isinstance(extracted_data, dict):
+        return JsonResponse({'error': 'Les données OCR doivent être un objet JSON.'}, status=400)
+    if extracted_data is not None:
+        doc.extracted_data = extracted_data
 
-    create_invoice = bool(body.get('create_invoice'))
+    create_invoice = body.get('create_invoice', False)
+    if not isinstance(create_invoice, bool):
+        return JsonResponse({'error': 'create_invoice doit être un booléen.'}, status=400)
     invoice_payload = None
+    transaction_payload = None
     if create_invoice:
         from .services_ocr import OCRService
 
-        if body.get('extracted_data'):
-            doc.save(update_fields=['extracted_data'])
-
+        if not isinstance(body.get('invoice'), dict) or not isinstance(body.get('accounting'), dict):
+            return JsonResponse({'error': 'Les données de facture et de comptabilité sont obligatoires.'}, status=400)
         invoice_type = body.get('invoice_type') or Invoice.InvoiceType.SUPPLIER
         if invoice_type not in {Invoice.InvoiceType.CUSTOMER, Invoice.InvoiceType.SUPPLIER}:
             return JsonResponse({'error': 'Type de facture invalide'}, status=400)
-        invoice = OCRService().create_invoice_from_ocr(doc, invoice_type=invoice_type)
+        try:
+            invoice, transaction_entry = OCRService().create_invoice_from_ocr(
+                doc,
+                invoice_data=body.get('invoice') or {},
+                accounting_data=body.get('accounting') or {},
+                user=request.user,
+                invoice_type=invoice_type,
+            )
+        except ValueError as exc:
+            return JsonResponse({'error': str(exc)}, status=400)
         invoice_payload = {
             'id': str(invoice.id),
             'invoice_number': invoice.invoice_number,
@@ -740,6 +798,11 @@ def api_ocr_validate_document(request, document_id):
             'currency': invoice.currency,
             'status': invoice.status,
         }
+        transaction_payload = {
+            'id': str(transaction_entry.id),
+            'reference': transaction_entry.reference,
+            'status': transaction_entry.status,
+        }
     else:
         doc.status = DocumentOCR.Status.VALIDATED
         doc.save(update_fields=['extracted_data', 'status'])
@@ -747,4 +810,5 @@ def api_ocr_validate_document(request, document_id):
     return JsonResponse({
         'document': _serialize_ocr_document(doc),
         'invoice': invoice_payload,
+        'transaction': transaction_payload,
     })

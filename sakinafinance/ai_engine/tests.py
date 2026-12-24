@@ -2,14 +2,21 @@
 AI Engine Tests — SakinaFinance
 Tests du service RAG : HuggingFace, ChromaDB, embeddings, extraction de documents.
 """
+import json
 import os
 import tempfile
+from decimal import Decimal
 from pathlib import Path
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from django.urls import reverse
 from unittest.mock import patch, MagicMock
+from PIL import Image
+from sakinafinance.accounting.models import Account, Invoice, Journal, Transaction, TransactionLine
+from sakinafinance.accounts.models import Company, User
 from sakinafinance.ai_engine.services import AIService
 from sakinafinance.ai_engine.services_rag import RAGService
 from sakinafinance.ai_engine.services_ocr import OCRService
+from sakinafinance.ai_engine.models import DocumentOCR
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +211,177 @@ class TestOCRGeminiRequest(TestCase):
         args, kwargs = post.call_args
         self.assertNotIn("key=", args[0])
         self.assertEqual(kwargs["headers"]["x-goog-api-key"], "test-secret")
+
+
+class TestOCRAmountNormalization(TestCase):
+    def test_decimal_parser_handles_common_french_and_international_formats(self):
+        service = OCRService()
+
+        self.assertEqual(service._to_decimal("125000.50"), Decimal("125000.50"))
+        self.assertEqual(service._to_decimal("125.000,50"), Decimal("125000.50"))
+        self.assertEqual(service._to_decimal("125,000.50"), Decimal("125000.50"))
+        self.assertEqual(service._to_decimal("125 000"), Decimal("125000.00"))
+
+    def test_image_preparation_resizes_oversized_scans(self):
+        service = OCRService()
+        with tempfile.NamedTemporaryFile(suffix=".png") as source:
+            Image.new("RGB", (4000, 2000), "white").save(source.name)
+            prepared = service._prepare_image(Path(source.name))
+        try:
+            with Image.open(prepared) as image:
+                self.assertLessEqual(max(image.size), 3000)
+        finally:
+            prepared.unlink(missing_ok=True)
+
+    @override_settings(OCR_TESSERACT_TIMEOUT=37)
+    def test_tesseract_uses_configured_timeout(self):
+        service = OCRService()
+        with patch(
+            "sakinafinance.ai_engine.services_ocr.subprocess.run",
+            return_value=MagicMock(stdout="texte reconnu"),
+        ) as run:
+            text = service._ocr_with_tesseract(Path("image.png"))
+
+        self.assertEqual(text, "texte reconnu")
+        self.assertEqual(run.call_args.kwargs["timeout"], 37)
+
+
+class TestOCRInvoiceAccounting(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name="OCR Company")
+        self.user = User.objects.create_user(
+            email="ocr-accounting@example.test",
+            password="testpass123",
+            first_name="OCR",
+            last_name="Tester",
+            company=self.company,
+        )
+        self.client.force_login(self.user)
+        self.expense_account = Account.objects.create(
+            company=self.company,
+            code="601000",
+            name="Achats de marchandises",
+            account_class="6",
+            account_type=Account.AccountType.EXPENSE,
+        )
+        self.supplier_account = Account.objects.create(
+            company=self.company,
+            code="401000",
+            name="Fournisseurs",
+            account_class="4",
+            account_type=Account.AccountType.LIABILITY,
+        )
+        self.tax_account = Account.objects.create(
+            company=self.company,
+            code="445200",
+            name="TVA récupérable",
+            account_class="4",
+            account_type=Account.AccountType.ASSET,
+        )
+        self.journal = Journal.objects.create(
+            company=self.company,
+            code="ACH",
+            name="Journal des achats",
+            journal_type=Journal.JournalType.PURCHASES,
+        )
+        self.document = DocumentOCR.objects.create(
+            company=self.company,
+            document_type=DocumentOCR.DocumentType.SUPPLIER_INVOICE,
+            file="ocr/documents/facture.pdf",
+            filename="facture.pdf",
+            uploaded_by=self.user,
+            raw_text="Facture de test",
+            extracted_data={"currency": "XOF", "summary": {}},
+            status=DocumentOCR.Status.EXTRACTED,
+        )
+
+    def _payload(self, **invoice_overrides):
+        invoice = {
+            "partner_name": "Fournisseur Test",
+            "invoice_number": "FA-001",
+            "invoice_date": "2026-12-01",
+            "due_date": "2026-12-31",
+            "subtotal": "1000.00",
+            "tax_amount": "180.00",
+            "total": "1180.00",
+            "currency": "XOF",
+        }
+        invoice.update(invoice_overrides)
+        return {
+            "create_invoice": True,
+            "invoice_type": Invoice.InvoiceType.SUPPLIER,
+            "invoice": invoice,
+            "accounting": {
+                "journal_id": str(self.journal.id),
+                "main_account_id": str(self.expense_account.id),
+                "partner_account_id": str(self.supplier_account.id),
+                "tax_account_id": str(self.tax_account.id),
+            },
+        }
+
+    def test_create_from_ocr_persists_invoice_and_pending_balanced_entry(self):
+        response = self.client.post(
+            reverse("api_ocr_validate_document", args=[self.document.id]),
+            data=json.dumps(self._payload()),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        invoice = Invoice.objects.get(invoice_number="FA-001")
+        entry = Transaction.objects.get(source_id=str(self.document.id))
+        self.assertEqual(invoice.transaction_id, entry.id)
+        self.assertEqual(invoice.status, Invoice.InvoiceStatus.DRAFT)
+        self.assertEqual(entry.status, Transaction.TransactionStatus.PENDING)
+        self.assertEqual(entry.total_debit, entry.total_credit)
+        self.assertEqual(entry.total_debit, 1180)
+        self.assertEqual(entry.lines.count(), 3)
+        self.assertEqual(
+            DocumentOCR.objects.get(id=self.document.id).status,
+            DocumentOCR.Status.VALIDATED,
+        )
+
+    def test_create_from_ocr_rejects_unbalanced_invoice_totals(self):
+        response = self.client.post(
+            reverse("api_ocr_validate_document", args=[self.document.id]),
+            data=json.dumps(self._payload(total="1179.00")),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("sous-total plus les taxes", response.json()["error"])
+        self.assertFalse(Invoice.objects.exists())
+        self.assertFalse(Transaction.objects.exists())
+
+    def test_create_from_ocr_rejects_malformed_account_ids_without_saving(self):
+        payload = self._payload()
+        payload["accounting"]["main_account_id"] = "not-a-uuid"
+        response = self.client.post(
+            reverse("api_ocr_validate_document", args=[self.document.id]),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Invoice.objects.exists())
+        self.assertFalse(Transaction.objects.exists())
+
+    @patch.object(
+        OCRService,
+        "suggest_accounting_mapping",
+        return_value={
+            "suggestion": {"expense_account_code": "601000", "supplier_account_code": "401000"},
+            "message": "",
+        },
+    )
+    def test_invoice_preview_returns_company_accounts_and_ai_suggestion(self, _suggestion):
+        response = self.client.get(
+            reverse("api_ocr_invoice_preview", args=[self.document.id])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertIn("601000", [account["code"] for account in payload["accounts"]])
+        self.assertEqual(payload["suggestion"]["expense_account_code"], "601000")
 
 
 # ---------------------------------------------------------------------------

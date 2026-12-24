@@ -361,6 +361,136 @@
         display: none;
     }
 
+    .ocr-review-dialog {
+        width: min(900px, calc(100vw - 1.5rem));
+        max-width: none;
+        max-height: calc(100vh - 1.5rem);
+        padding: 0;
+        overflow: auto;
+        border: 1px solid #dbe3ee;
+        border-radius: 16px;
+        color: #1e293b;
+        box-shadow: 0 24px 70px rgba(15, 23, 42, 0.25);
+    }
+
+    .ocr-review-dialog::backdrop {
+        background: rgba(15, 23, 42, 0.55);
+        backdrop-filter: blur(3px);
+    }
+
+    .ocr-review-header,
+    .ocr-review-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 1rem 1.25rem;
+        background: #fff;
+    }
+
+    .ocr-review-header {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        border-bottom: 1px solid #e2e8f0;
+    }
+
+    .ocr-review-footer {
+        position: sticky;
+        bottom: 0;
+        border-top: 1px solid #e2e8f0;
+    }
+
+    .ocr-review-body {
+        display: grid;
+        gap: 1rem;
+        padding: 1.25rem;
+        background: #f8fafc;
+    }
+
+    .ocr-review-section {
+        padding: 1rem;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        background: #fff;
+    }
+
+    .ocr-review-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+    }
+
+    .ocr-review-field label {
+        display: block;
+        margin-bottom: 0.3rem;
+        color: #475569;
+        font-size: 0.72rem;
+        font-weight: 700;
+    }
+
+    .ocr-review-field input,
+    .ocr-review-field select {
+        width: 100%;
+        min-height: 40px;
+        padding: 0.5rem 0.65rem;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        background: #fff;
+        color: #0f172a;
+        font-size: 0.82rem;
+    }
+
+    .ocr-review-field input:focus,
+    .ocr-review-field select:focus {
+        border-color: #2563eb;
+        outline: 3px solid rgba(37, 99, 235, 0.15);
+    }
+
+    .ocr-review-field.wide {
+        grid-column: 1 / -1;
+    }
+
+    .ocr-review-line-preview {
+        max-height: 180px;
+        overflow: auto;
+        margin-top: 0.5rem;
+    }
+
+    .ocr-review-line-preview table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.72rem;
+    }
+
+    .ocr-review-line-preview th,
+    .ocr-review-line-preview td {
+        padding: 0.45rem;
+        border-bottom: 1px solid #eef2f7;
+        text-align: left;
+    }
+
+    .ocr-review-error {
+        margin: 0 1.25rem 1rem;
+        color: #b91c1c;
+        font-size: 0.78rem;
+    }
+
+    @media (max-width: 600px) {
+        .ocr-review-grid {
+            grid-template-columns: 1fr;
+        }
+
+        .ocr-review-field.wide {
+            grid-column: auto;
+        }
+
+        .ocr-review-footer {
+            align-items: stretch;
+            flex-direction: column-reverse;
+        }
+    }
+
     .ocr-status-badge {
         font-size: 0.65rem;
         font-weight: 800;
@@ -527,6 +657,7 @@
         </div>
     </div>
 </div>
+<div id="ocrReviewRoot_{{ ocr_id|default:'1' }}"></div>
 
 <script>
 if (typeof window.ocrWidgetLoaded === 'undefined') {
@@ -606,6 +737,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         const qualityScore = Number(extracted.quality?.score);
         const qualityLabel = Number.isFinite(qualityScore) ? `${qualityScore}%` : '';
         const docId = window.escapeOCRHtml(doc.id);
+        const safeWidgetId = window.escapeOCRHtml(widgetId);
         const filename = window.escapeOCRHtml(doc.filename || 'Document sans nom');
         const lineTable = lines.length && lineColumns.length
             ? `<div class="ocr-line-table-wrap"><table class="ocr-line-table">
@@ -624,7 +756,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             ? `<div class="ocr-review-message">Certaines informations sont absentes ou incertaines. Vérifiez les données avant de créer la facture.</div>`
             : '';
 
-        return `<article class="ocr-item-premium" data-id="${docId}">
+        return `<article class="ocr-item-premium" data-id="${docId}" data-widget-id="${safeWidgetId}">
             <div class="d-flex justify-content-between align-items-start gap-2">
                 <div class="overflow-hidden">
                     <div class="ocr-document-title">${filename}</div>
@@ -684,8 +816,8 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
 
             <div class="ocr-feedback" data-ocr-feedback hidden role="status" aria-live="polite"></div>
             <div class="ocr-action-bar">
-                ${canCreateInvoice ? `<button type="button" class="ocr-btn-premium success" onclick="createInvoiceFromOCR('${docId}', 'supplier', this)"><i class="bi bi-file-earmark-plus"></i> Créer facture brouillon</button>` : ''}
-                <button type="button" class="ocr-btn-premium primary" onclick="validateOCR('${docId}', this)"><i class="bi bi-check2"></i> Valider</button>
+                ${canCreateInvoice ? `<button type="button" class="ocr-btn-premium success" onclick="createInvoiceFromOCR('${docId}', 'supplier', this)"><i class="bi bi-file-earmark-plus"></i> Préparer la facture</button>` : ''}
+                <button type="button" class="ocr-btn-premium primary" onclick="validateOCR('${docId}', this)"><i class="bi bi-check2"></i> Confirmer l’OCR</button>
                 <button type="button" class="ocr-btn-premium warning" onclick="retryOCR('${docId}', this)"><i class="bi bi-arrow-clockwise"></i> Relancer l’OCR</button>
                 ${canExportInventory ? `<button type="button" class="ocr-btn-premium primary" onclick="exportOCRLines('${docId}', this)"><i class="bi bi-download"></i> Export CSV</button>` : ''}
             </div>
@@ -806,22 +938,199 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         });
     }
 
-    window.createInvoiceFromOCR = async function createInvoiceFromOCR(id, invoiceType = 'supplier', button) {
-        await runOCRValidation(id, {
-            create_invoice: true,
-            invoice_type: invoiceType
-        }, button, (data) => {
-            const inv = data.invoice;
-            refreshOCRCard(id, data.document);
-            if (inv) {
-                showOCRFeedback(
-                    id,
-                    `Facture brouillon ${inv.invoice_number} créée — ${inv.partner_name}, ${inv.total} ${inv.currency}.`
-                );
-            } else {
-                showOCRFeedback(id, "Document validé, mais aucune facture n'a été créée.", 'error');
+    window.createInvoiceFromOCR = function createInvoiceFromOCR(id, invoiceType = 'supplier', button) {
+        const card = button?.closest('.ocr-item-premium');
+        const widgetId = card?.dataset.widgetId;
+        if (!widgetId) {
+            showOCRFeedback(id, "Impossible d'ouvrir le formulaire de validation de facture.", 'error');
+            return;
+        }
+        openOCRInvoiceReview(id, widgetId, invoiceType, button);
+    }
+
+    window.openOCRInvoiceReview = async function openOCRInvoiceReview(id, widgetId, invoiceType, button) {
+        if (button) {
+            button.disabled = true;
+            button.textContent = 'Préparation...';
+        }
+        try {
+            const response = await fetch(`/ai/api/ocr/documents/${id}/invoice-preview/`);
+            const preview = await response.json();
+            if (!response.ok) {
+                showOCRFeedback(id, preview.error || "Impossible de préparer la facture.", 'error');
+                return;
             }
-        });
+
+            const root = document.getElementById(`ocrReviewRoot_${widgetId}`) || document.body;
+            root.querySelector('dialog')?.remove();
+            const extracted = preview.document?.extracted_data || {};
+            const summary = extracted.summary || {};
+            const suggestion = preview.suggestion || {};
+            const accounts = preview.accounts || [];
+            const expenseAccounts = accounts.filter((account) => ['2', '3', '6'].includes(account.account_class));
+            const taxAccounts = accounts.filter((account) =>
+                account.account_class === '4' && account.account_type === 'asset'
+            );
+            const supplierAccounts = accounts.filter((account) =>
+                account.account_class === '4' && account.account_type === 'liability'
+            );
+            const journals = preview.journals || [];
+            const lines = extracted.line_items || extracted.invoice || [];
+            const esc = window.escapeOCRHtml;
+            const options = (items, selectedCode, placeholder) => [
+                `<option value="">${placeholder}</option>`,
+                ...items.map((item) => `<option value="${esc(item.id)}" ${item.code === selectedCode ? 'selected' : ''}>${esc(item.code)} — ${esc(item.name)}</option>`)
+            ].join('');
+            const linePreview = Array.isArray(lines) && lines.length
+                ? `<div class="ocr-review-line-preview"><table><thead><tr><th>Désignation OCR</th><th>Quantité</th><th>Montant</th></tr></thead><tbody>${lines.slice(0, 12).map((line) => `<tr>
+                    <td>${esc(line.description || line.label || 'Non détectée')}</td>
+                    <td>${esc(line.quantity ?? '—')}</td>
+                    <td>${esc(line.total ?? '—')}</td>
+                </tr>`).join('')}</tbody></table></div>`
+                : '<p class="small text-muted mb-0">Aucune ligne détaillée détectée. La proposition comptable portera sur le sous-total de la facture.</p>';
+            const dialog = document.createElement('dialog');
+            dialog.id = `ocrInvoiceReview_${widgetId}`;
+            dialog.className = 'ocr-review-dialog';
+            dialog.innerHTML = `<form class="ocr-review-form">
+                <div class="ocr-review-header">
+                    <div><strong>Vérifier avant enregistrement</strong><div class="small text-muted">${esc(preview.document?.filename || '')}</div></div>
+                    <button type="button" class="btn-close" data-review-close aria-label="Fermer"></button>
+                </div>
+                <div class="ocr-review-body">
+                    <div class="small text-muted">Confirme les valeurs OCR et complète les champs manquants. La facture sera enregistrée en brouillon et l’écriture comptable restera en attente de validation.</div>
+                    <section class="ocr-review-section">
+                        <h6 class="fw-bold mb-3">Informations de la facture</h6>
+                        <div class="ocr-review-grid">
+                            <div class="ocr-review-field"><label for="ocr-review-partner">Partenaire *</label><input id="ocr-review-partner" name="partner_name" value="${esc(summary.partner_name || '')}" required maxlength="255"></div>
+                            <div class="ocr-review-field"><label for="ocr-review-number">Numéro *</label><input id="ocr-review-number" name="invoice_number" value="${esc(summary.invoice_number || '')}" required maxlength="50"></div>
+                            <div class="ocr-review-field"><label for="ocr-review-date">Date de facture *</label><input id="ocr-review-date" type="date" name="invoice_date" value="${esc(summary.invoice_date || '')}" required></div>
+                            <div class="ocr-review-field"><label for="ocr-review-due">Date d’échéance *</label><input id="ocr-review-due" type="date" name="due_date" value="${esc(summary.due_date || '')}" required></div>
+                            <div class="ocr-review-field"><label for="ocr-review-subtotal">Sous-total *</label><input id="ocr-review-subtotal" type="number" min="0" step="0.01" name="subtotal" value="${esc(summary.subtotal ?? '')}" required></div>
+                            <div class="ocr-review-field"><label for="ocr-review-tax">Taxes (saisir 0 si aucune) *</label><input id="ocr-review-tax" type="number" min="0" step="0.01" name="tax_amount" value="${esc(summary.tax_amount ?? '')}" required></div>
+                            <div class="ocr-review-field"><label for="ocr-review-total">Total TTC *</label><input id="ocr-review-total" type="number" min="0" step="0.01" name="total" value="${esc(summary.total ?? '')}" required></div>
+                            <div class="ocr-review-field"><label for="ocr-review-currency">Devise *</label><input id="ocr-review-currency" name="currency" value="${esc(extracted.currency || 'XOF')}" maxlength="3" pattern="[A-Za-z]{3}" required></div>
+                        </div>
+                    </section>
+                    <section class="ocr-review-section">
+                        <h6 class="fw-bold mb-1">Lignes détectées</h6>
+                        ${linePreview}
+                    </section>
+                    <section class="ocr-review-section">
+                        <h6 class="fw-bold mb-1">Comptes proposés — à confirmer</h6>
+                        <p class="small text-muted">Les suggestions IA ne sont jamais comptabilisées sans confirmation. Vérifie les comptes avec ton plan comptable.</p>
+                        ${preview.suggestion_message ? `<div class="ocr-review-message">${esc(preview.suggestion_message)}</div>` : ''}
+                        ${suggestion.reason ? `<div class="small text-muted mb-2">Motif : ${esc(suggestion.reason)}</div>` : ''}
+                        <div class="ocr-review-grid">
+                            <div class="ocr-review-field">
+                                <label for="ocr-review-journal">Journal d’achats *</label>
+                                <select id="ocr-review-journal" name="journal_id" required>${options(journals, journals[0]?.code, journals.length ? 'Sélectionner un journal…' : 'Aucun journal d’achats actif')}</select>
+                            </div>
+                            <div class="ocr-review-field">
+                                <label for="ocr-review-expense">Compte de charge/stock *</label>
+                                <select id="ocr-review-expense" name="main_account_id" required>${options(expenseAccounts, suggestion.expense_account_code, 'Sélectionner un compte…')}</select>
+                            </div>
+                            <div class="ocr-review-field">
+                                <label for="ocr-review-supplier">Compte fournisseur *</label>
+                                <select id="ocr-review-supplier" name="partner_account_id" required>${options(supplierAccounts, suggestion.supplier_account_code, 'Sélectionner un compte…')}</select>
+                            </div>
+                            <div class="ocr-review-field">
+                                <label for="ocr-review-tax-account">Compte de TVA déductible</label>
+                                <select id="ocr-review-tax-account" name="tax_account_id">${options(taxAccounts, suggestion.tax_account_code, 'Sélectionner un compte si taxe')}</select>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+                <div class="ocr-review-error" role="alert" hidden></div>
+                <div class="ocr-review-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-review-close>Annuler</button>
+                    <button type="submit" class="btn btn-primary">Créer la facture et l’écriture en attente</button>
+                </div>
+            </form>`;
+            root.appendChild(dialog);
+            dialog.querySelectorAll('[data-review-close]').forEach((closeButton) => {
+                closeButton.addEventListener('click', () => dialog.close());
+            });
+            dialog.addEventListener('close', () => dialog.remove(), { once: true });
+
+            const form = dialog.querySelector('form');
+            const taxInput = form.elements.tax_amount;
+            const taxAccountSelect = form.elements.tax_account_id;
+            const syncTaxRequirement = () => {
+                taxAccountSelect.required = Number(taxInput.value) > 0;
+            };
+            taxInput.addEventListener('input', syncTaxRequirement);
+            syncTaxRequirement();
+
+            form.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const submitButton = form.querySelector('[type="submit"]');
+                const error = dialog.querySelector('.ocr-review-error');
+                error.hidden = true;
+                submitButton.disabled = true;
+                submitButton.textContent = 'Enregistrement...';
+                const csrf = document.querySelector('[name=csrfmiddlewaretoken]')?.value || '';
+                const values = Object.fromEntries(new FormData(form).entries());
+                const payload = {
+                    create_invoice: true,
+                    invoice_type: invoiceType,
+                    invoice: {
+                        partner_name: values.partner_name,
+                        invoice_number: values.invoice_number,
+                        invoice_date: values.invoice_date,
+                        due_date: values.due_date,
+                        subtotal: values.subtotal,
+                        tax_amount: values.tax_amount,
+                        total: values.total,
+                        currency: values.currency
+                    },
+                    accounting: {
+                        journal_id: values.journal_id,
+                        main_account_id: values.main_account_id,
+                        partner_account_id: values.partner_account_id,
+                        tax_account_id: values.tax_account_id
+                    }
+                };
+                try {
+                    const createResponse = await fetch(`/ai/api/ocr/documents/${id}/validate/`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRFToken': csrf
+                        },
+                        body: JSON.stringify(payload)
+                    });
+                    const result = await createResponse.json();
+                    if (!createResponse.ok) {
+                        error.textContent = result.error || "Impossible d'enregistrer la facture.";
+                        error.hidden = false;
+                        return;
+                    }
+
+                    dialog.close();
+                    refreshOCRCard(id, result.document);
+                    showOCRFeedback(
+                        id,
+                        `Facture ${result.invoice.invoice_number} enregistrée en brouillon. Écriture ${result.transaction.reference} en attente : validez-la dans Comptabilité pour mettre à jour les soldes.`
+                    );
+                } catch (createError) {
+                    console.error('OCR invoice creation failed:', createError);
+                    error.textContent = "Erreur réseau. Les données n'ont pas pu être envoyées.";
+                    error.hidden = false;
+                } finally {
+                    submitButton.disabled = false;
+                    submitButton.textContent = 'Créer la facture et l’écriture en attente';
+                }
+            });
+            dialog.showModal();
+        } catch (error) {
+            console.error('OCR invoice preview failed:', error);
+            showOCRFeedback(id, "Impossible de charger les données de prévalidation.", 'error');
+        } finally {
+            if (button) {
+                button.disabled = false;
+                button.textContent = 'Préparer la facture';
+            }
+        }
     }
 
     window.retryOCR = async function retryOCR(id, button) {
@@ -928,7 +1237,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         } finally {
             if (button) {
                 button.disabled = false;
-                button.textContent = payload.create_invoice ? 'Créer facture' : 'Valider';
+                button.textContent = payload.create_invoice ? 'Préparer la facture' : 'Confirmer l’OCR';
             }
         }
     }
