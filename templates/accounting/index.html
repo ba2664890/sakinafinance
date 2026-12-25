@@ -1312,6 +1312,26 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
+    const ocrSupplierAccountFlowKey = 'sakina.ocr.invoice.flow.v1';
+
+    function readOcrSupplierAccountFlow() {
+        if (new URLSearchParams(window.location.search).get('ocr_supplier_account') !== '1') {
+            return null;
+        }
+        const stored = sessionStorage.getItem(ocrSupplierAccountFlowKey);
+        if (!stored) return null;
+        try {
+            const flow = JSON.parse(stored);
+            return flow?.documentId && flow?.widgetId && flow?.returnUrl ? flow : null;
+        } catch (error) {
+            console.error('Invalid OCR supplier account flow:', error);
+            sessionStorage.removeItem(ocrSupplierAccountFlowKey);
+            return null;
+        }
+    }
+
+    const ocrSupplierAccountFlow = readOcrSupplierAccountFlow();
+
     // Create Account
     const accountForm = document.getElementById('accountForm');
     if (accountForm) {
@@ -1338,6 +1358,30 @@ document.addEventListener('DOMContentLoaded', function() {
                 });
                 const data = await res.json();
                 if (res.ok) {
+                    if (ocrSupplierAccountFlow) {
+                        if (!data.id) {
+                            setFormMsg(msg, 'danger', 'Le compte a été créé, mais son identifiant est absent de la réponse.');
+                            return;
+                        }
+                        const flow = {
+                            ...ocrSupplierAccountFlow,
+                            supplierAccount: {
+                                id: data.id,
+                                code: data.code,
+                                name: data.name,
+                                account_class: data.account_class,
+                                account_type: data.account_type
+                            }
+                        };
+                        sessionStorage.setItem(ocrSupplierAccountFlowKey, JSON.stringify(flow));
+                        const returnUrl = new URL(flow.returnUrl, window.location.origin);
+                        if (returnUrl.origin !== window.location.origin) {
+                            setFormMsg(msg, 'danger', 'Le compte est créé, mais la page de retour OCR est invalide.');
+                            return;
+                        }
+                        window.location.assign(`${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`);
+                        return;
+                    }
                     setFormMsg(msg, 'success', 'Compte cree avec succes.');
                     accountForm.reset();
                     syncAccountTypeOptions();
@@ -1350,6 +1394,15 @@ document.addEventListener('DOMContentLoaded', function() {
                 setFormMsg(msg, 'danger', 'Erreur reseau lors de la creation du compte.');
             }
         });
+    }
+
+    if (ocrSupplierAccountFlow && accountForm) {
+        accountForm.name.value = ocrSupplierAccountFlow.formValues?.partner_name || '';
+        accountForm.account_class.value = '4';
+        syncAccountTypeOptions();
+        accountForm.account_type.value = 'liability';
+        accountForm.opening_balance.value = '0';
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('accountModal')).show();
     }
 
     document.querySelectorAll('[data-balance-filter]').forEach(btn => {

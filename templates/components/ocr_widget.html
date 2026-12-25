@@ -678,6 +678,21 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         return typeof value === 'object' ? JSON.stringify(value) : String(value);
     }
 
+    const ocrInvoiceFlowStorageKey = 'sakina.ocr.invoice.flow.v1';
+    window.ocrInvoicePreviewCache = window.ocrInvoicePreviewCache || {};
+
+    function readOCRInvoiceFlow() {
+        const stored = sessionStorage.getItem(ocrInvoiceFlowStorageKey);
+        if (!stored) return null;
+        try {
+            return JSON.parse(stored);
+        } catch (error) {
+            console.error('Invalid saved OCR invoice flow:', error);
+            sessionStorage.removeItem(ocrInvoiceFlowStorageKey);
+            return null;
+        }
+    }
+
     window.renderOCRItem = function renderOCRItem(doc, widgetId) {
         const extracted = doc.extracted_data || {};
         const summary = extracted.summary || {};
@@ -857,9 +872,29 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
                     listEl.insertAdjacentHTML('beforeend', renderOCRItem(doc, widgetId));
                 });
             }
+            await resumeOCRInvoiceFlow(widgetId);
         } catch(e) {
             console.error('OCR Fetch Error:', e);
         }
+    }
+
+    async function resumeOCRInvoiceFlow(widgetId) {
+        const flow = readOCRInvoiceFlow();
+        if (!flow || !flow.supplierAccount || flow.widgetId !== widgetId) return;
+
+        const card = [...document.querySelectorAll('.ocr-item-premium')]
+            .find((item) => item.dataset.id === flow.documentId && item.dataset.widgetId === widgetId);
+        if (!card) return;
+
+        const button = card.querySelector('.ocr-action-bar button');
+        const resumed = await window.openOCRInvoiceReview(
+            flow.documentId,
+            widgetId,
+            flow.invoiceType,
+            button,
+            flow
+        );
+        if (resumed) sessionStorage.removeItem(ocrInvoiceFlowStorageKey);
     }
 
     window.uploadOCR = async function uploadOCR(input, widgetId) {
@@ -948,17 +983,37 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         openOCRInvoiceReview(id, widgetId, invoiceType, button);
     }
 
-    window.openOCRInvoiceReview = async function openOCRInvoiceReview(id, widgetId, invoiceType, button) {
+    window.openOCRInvoiceReview = async function openOCRInvoiceReview(
+        id,
+        widgetId,
+        invoiceType,
+        button,
+        resumeState = null
+    ) {
         if (button) {
             button.disabled = true;
             button.textContent = 'Préparation...';
         }
         try {
-            const response = await fetch(`/ai/api/ocr/documents/${id}/invoice-preview/`);
-            const preview = await response.json();
-            if (!response.ok) {
-                showOCRFeedback(id, preview.error || "Impossible de préparer la facture.", 'error');
-                return;
+            let preview = resumeState?.preview || window.ocrInvoicePreviewCache[id] || null;
+            if (!preview) {
+                const response = await fetch(`/ai/api/ocr/documents/${id}/invoice-preview/`);
+                preview = await response.json();
+                if (!response.ok) {
+                    showOCRFeedback(id, preview.error || "Impossible de préparer la facture.", 'error');
+                    return false;
+                }
+                window.ocrInvoicePreviewCache[id] = preview;
+            }
+            if (resumeState?.supplierAccount) {
+                const accounts = preview.accounts || [];
+                if (!accounts.some((account) => account.id === resumeState.supplierAccount.id)) {
+                    preview = {
+                        ...preview,
+                        accounts: [...accounts, resumeState.supplierAccount]
+                    };
+                    window.ocrInvoicePreviewCache[id] = preview;
+                }
             }
 
             const root = document.getElementById(`ocrReviewRoot_${widgetId}`) || document.body;
@@ -974,6 +1029,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             const supplierAccounts = accounts.filter((account) =>
                 account.account_class === '4' && account.account_type === 'liability'
             );
+            const supplierAccountCode = resumeState?.supplierAccount?.code || suggestion.supplier_account_code;
             const journals = preview.journals || [];
             const lines = extracted.line_items || extracted.invoice || [];
             const esc = window.escapeOCRHtml;
@@ -1031,7 +1087,11 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
                             </div>
                             <div class="ocr-review-field">
                                 <label for="ocr-review-supplier">Compte fournisseur *</label>
-                                <select id="ocr-review-supplier" name="partner_account_id" required>${options(supplierAccounts, suggestion.supplier_account_code, 'Sélectionner un compte…')}</select>
+                                <select id="ocr-review-supplier" name="partner_account_id" required>${options(supplierAccounts, supplierAccountCode, 'Sélectionner un compte…')}</select>
+                                <button type="button" class="btn btn-sm btn-outline-primary mt-2" data-create-supplier-account>
+                                    <i class="bi bi-plus-circle me-1"></i>Créer un compte fournisseur
+                                </button>
+                                <div class="small text-muted mt-1">Le formulaire sera conservé pendant la création, puis rouvert avec le compte sélectionné.</div>
                             </div>
                             <div class="ocr-review-field">
                                 <label for="ocr-review-tax-account">Compte de TVA déductible</label>
@@ -1053,6 +1113,13 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             dialog.addEventListener('close', () => dialog.remove(), { once: true });
 
             const form = dialog.querySelector('form');
+            for (const [name, value] of Object.entries(resumeState?.formValues || {})) {
+                const field = form.elements.namedItem(name);
+                if (field) field.value = value;
+            }
+            if (resumeState?.supplierAccount?.id) {
+                form.elements.partner_account_id.value = resumeState.supplierAccount.id;
+            }
             const taxInput = form.elements.tax_amount;
             const taxAccountSelect = form.elements.tax_account_id;
             const syncTaxRequirement = () => {
@@ -1060,6 +1127,28 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             };
             taxInput.addEventListener('input', syncTaxRequirement);
             syncTaxRequirement();
+
+            dialog.querySelector('[data-create-supplier-account]').addEventListener('click', () => {
+                const flow = {
+                    documentId: id,
+                    widgetId,
+                    invoiceType,
+                    returnUrl: `${window.location.pathname}${window.location.search}${window.location.hash}`,
+                    preview: {
+                        document: {
+                            filename: preview.document?.filename || '',
+                            extracted_data: preview.document?.extracted_data || {}
+                        },
+                        accounts: preview.accounts || [],
+                        journals: preview.journals || [],
+                        suggestion: preview.suggestion || {},
+                        suggestion_message: preview.suggestion_message || ''
+                    },
+                    formValues: Object.fromEntries(new FormData(form).entries())
+                };
+                sessionStorage.setItem(ocrInvoiceFlowStorageKey, JSON.stringify(flow));
+                window.location.assign('/accounting/?ocr_supplier_account=1');
+            });
 
             form.addEventListener('submit', async (event) => {
                 event.preventDefault();
@@ -1122,9 +1211,11 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
                 }
             });
             dialog.showModal();
+            return true;
         } catch (error) {
             console.error('OCR invoice preview failed:', error);
             showOCRFeedback(id, "Impossible de charger les données de prévalidation.", 'error');
+            return false;
         } finally {
             if (button) {
                 button.disabled = false;

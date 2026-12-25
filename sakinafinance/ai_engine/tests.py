@@ -374,11 +374,13 @@ class TestOCRInvoiceAccounting(TestCase):
         },
     )
     def test_invoice_preview_returns_company_accounts_and_ai_suggestion(self, _suggestion):
-        response = self.client.get(
-            reverse("api_ocr_invoice_preview", args=[self.document.id])
-        )
+        with patch.object(OCRService, "process_document") as process_document:
+            response = self.client.get(
+                reverse("api_ocr_invoice_preview", args=[self.document.id])
+            )
 
         self.assertEqual(response.status_code, 200)
+        process_document.assert_not_called()
         payload = response.json()
         self.assertIn("601000", [account["code"] for account in payload["accounts"]])
         self.assertEqual(payload["suggestion"]["expense_account_code"], "601000")
