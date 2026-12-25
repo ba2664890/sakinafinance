@@ -187,6 +187,7 @@ class DocumentOCR(models.Model):
         EXTRACTED = 'extracted', _('Données extraites')
         VALIDATED = 'validated', _('Validé')
         FAILED = 'failed', _('Échec')
+        CANCELLED = 'cancelled', _('Annulé')
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     company = models.ForeignKey(

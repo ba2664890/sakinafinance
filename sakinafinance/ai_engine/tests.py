@@ -390,6 +390,70 @@ class TestOCRInvoiceAccounting(TestCase):
         self.assertEqual(payload["suggestion"]["expense_account_code"], "601000")
 
 
+class TestOCRDocumentActions(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name="OCR Actions Company")
+        self.user = User.objects.create_user(
+            email="ocr-actions@example.test",
+            password="testpass123",
+            company=self.company,
+        )
+        self.client.force_login(self.user)
+        self.document = DocumentOCR.objects.create(
+            company=self.company,
+            document_type=DocumentOCR.DocumentType.DELIVERY_NOTE,
+            file="ocr/documents/failed.png",
+            filename="failed.png",
+            uploaded_by=self.user,
+            status=DocumentOCR.Status.FAILED,
+            error_message="OCR indisponible",
+        )
+
+    def test_failed_document_exposes_cancel_and_delete_actions(self):
+        response = self.client.get(reverse("api_ocr_documents"))
+
+        self.assertEqual(response.status_code, 200)
+        actions = response.json()["documents"][0]["allowed_actions"]
+        self.assertIn("cancel", actions)
+        self.assertIn("delete", actions)
+
+    def test_cancel_keeps_document_in_history(self):
+        response = self.client.post(
+            reverse("api_ocr_document_cancel", args=[self.document.id])
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.document.refresh_from_db()
+        self.assertEqual(self.document.status, DocumentOCR.Status.CANCELLED)
+        self.assertIn("delete", response.json()["document"]["allowed_actions"])
+        self.assertNotIn("cancel", response.json()["document"]["allowed_actions"])
+
+    def test_delete_removes_unlinked_document(self):
+        response = self.client.post(
+            reverse("api_ocr_document_delete", args=[self.document.id])
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(DocumentOCR.objects.filter(id=self.document.id).exists())
+
+    def test_confirmed_inventory_document_cannot_be_cancelled_or_deleted(self):
+        self.document.extracted_data = {
+            "inventory_confirmation": {"transactions": ["stock-entry-id"]}
+        }
+        self.document.save(update_fields=["extracted_data"])
+
+        cancel_response = self.client.post(
+            reverse("api_ocr_document_cancel", args=[self.document.id])
+        )
+        delete_response = self.client.post(
+            reverse("api_ocr_document_delete", args=[self.document.id])
+        )
+
+        self.assertEqual(cancel_response.status_code, 409)
+        self.assertEqual(delete_response.status_code, 409)
+        self.assertTrue(DocumentOCR.objects.filter(id=self.document.id).exists())
+
+
 class TestAIAdvisorChatContext(TestCase):
     def setUp(self):
         self.company = Company.objects.create(name="Chat Company")

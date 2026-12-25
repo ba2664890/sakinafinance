@@ -523,6 +523,12 @@
         border: 1px solid #fee2e2;
     }
 
+    .ocr-status-badge.cancelled {
+        background: #f1f5f9;
+        color: #475569;
+        border: 1px solid #e2e8f0;
+    }
+
     .ocr-action-bar {
         display: flex;
         gap: 0.5rem;
@@ -576,6 +582,16 @@
     }
     .ocr-btn-premium.warning:hover {
         background: #d97706;
+        color: #fff;
+    }
+
+    .ocr-btn-premium.danger {
+        background: #fef2f2;
+        color: #dc2626;
+        border-color: #fee2e2;
+    }
+    .ocr-btn-premium.danger:hover {
+        background: #dc2626;
         color: #fff;
     }
 
@@ -699,13 +715,17 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         window.ocrDocumentCache[doc.id] = doc;
         const extracted = doc.extracted_data || {};
         const summary = extracted.summary || {};
-        const validStatuses = ['uploaded', 'processing', 'extracted', 'validated', 'failed'];
+        const hasInventoryLines = [extracted.inventory, extracted.line_items, extracted.invoice]
+            .some((items) => Array.isArray(items) && items.length > 0);
+        const validStatuses = ['uploaded', 'processing', 'extracted', 'validated', 'failed', 'cancelled'];
         const statusClass = validStatuses.includes(doc.status) ? doc.status : 'uploaded';
         const confidence = Math.max(0, Math.min(100, Math.round(Number(doc.confidence_score) || 0)));
-        const canCreateInvoice = (doc.allowed_actions || []).includes('create_supplier_invoice');
-        const canExportInventory = (doc.allowed_actions || []).includes('export_inventory_lines');
+        const allowedActions = new Set(doc.allowed_actions || []);
+        const canCreateInvoice = allowedActions.has('create_supplier_invoice');
+        const canExportInventory = allowedActions.has('export_inventory_lines');
         const canPrepareInventory = widgetId === 'inv'
-            && (doc.allowed_actions || []).includes('prepare_inventory');
+            && allowedActions.has('prepare_inventory')
+            && hasInventoryLines;
         const value = (fieldValue) => {
             const formatted = window.formatOCRValue(fieldValue);
             return formatted
@@ -838,9 +858,11 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             <div class="ocr-action-bar">
                 ${canCreateInvoice ? `<button type="button" class="ocr-btn-premium success" onclick="createInvoiceFromOCR('${docId}', 'supplier', this)"><i class="bi bi-file-earmark-plus"></i> Préparer la facture</button>` : ''}
                 ${canPrepareInventory ? `<button type="button" class="ocr-btn-premium success" onclick="prepareOCRInventory('${docId}', '${safeWidgetId}', this)"><i class="bi bi-box-seam"></i> Préparer le stock</button>` : ''}
-                <button type="button" class="ocr-btn-premium primary" onclick="validateOCR('${docId}', this)"><i class="bi bi-check2"></i> Confirmer l’OCR</button>
-                <button type="button" class="ocr-btn-premium warning" onclick="retryOCR('${docId}', this)"><i class="bi bi-arrow-clockwise"></i> Relancer l’OCR</button>
+                ${allowedActions.has('validate') ? `<button type="button" class="ocr-btn-premium primary" onclick="validateOCR('${docId}', this)"><i class="bi bi-check2"></i> Confirmer l’OCR</button>` : ''}
+                ${allowedActions.has('retry') ? `<button type="button" class="ocr-btn-premium warning" onclick="retryOCR('${docId}', this)"><i class="bi bi-arrow-clockwise"></i> Relancer l’OCR</button>` : ''}
                 ${canExportInventory ? `<button type="button" class="ocr-btn-premium primary" onclick="exportOCRLines('${docId}', this)"><i class="bi bi-download"></i> Export CSV</button>` : ''}
+                ${allowedActions.has('cancel') ? `<button type="button" class="ocr-btn-premium warning" onclick="cancelOCRDocument('${docId}', this)"><i class="bi bi-x-circle"></i> Annuler</button>` : ''}
+                ${allowedActions.has('delete') ? `<button type="button" class="ocr-btn-premium danger" onclick="deleteOCRDocument('${docId}', this)"><i class="bi bi-trash"></i> Supprimer</button>` : ''}
             </div>
         </article>`;
     }
@@ -978,6 +1000,51 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             showOCRFeedback(id, 'Document marqué comme validé.');
         });
     }
+
+    async function runOCRDocumentAction(id, action, button) {
+        const isDelete = action === 'delete';
+        const confirmation = isDelete
+            ? 'Supprimer définitivement ce document OCR et son fichier ?'
+            : 'Annuler ce document OCR ? Il restera dans l’historique et ne pourra plus être relancé.';
+        if (!window.confirm(confirmation)) return;
+
+        const card = button?.closest('.ocr-item-premium');
+        const widgetId = card?.dataset.widgetId;
+        if (!widgetId) return;
+
+        const originalText = button.textContent.trim();
+        button.disabled = true;
+        try {
+            const csrf = document.querySelector('[name=csrfmiddlewaretoken]')?.value || '';
+            const response = await fetch(`/ai/api/ocr/documents/${id}/${action}/`, {
+                method: 'POST',
+                headers: { 'X-CSRFToken': csrf }
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || 'Impossible de modifier ce document OCR.');
+            }
+
+            if (isDelete) {
+                const typeFilter = document.getElementById(`ocrType_${widgetId}`)?.value || '';
+                await window.fetchOCRHistory(widgetId, typeFilter);
+            } else {
+                refreshOCRCard(id, result.document);
+                showOCRFeedback(id, result.message || 'Document OCR annulé.');
+            }
+        } catch (error) {
+            console.error(`OCR document ${action} failed:`, error);
+            showOCRFeedback(id, error.message, 'error');
+        } finally {
+            if (button.isConnected) {
+                button.disabled = false;
+                button.textContent = originalText;
+            }
+        }
+    }
+
+    window.cancelOCRDocument = (id, button) => runOCRDocumentAction(id, 'cancel', button);
+    window.deleteOCRDocument = (id, button) => runOCRDocumentAction(id, 'delete', button);
 
     window.createInvoiceFromOCR = function createInvoiceFromOCR(id, invoiceType = 'supplier', button) {
         const card = button?.closest('.ocr-item-premium');

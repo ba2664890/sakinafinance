@@ -5,6 +5,7 @@ Dashboard IA avec Prophet forecasting
 import json
 from django.shortcuts import render, get_object_or_404
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
@@ -22,13 +23,34 @@ import logging
 logger = logging.getLogger('sakinafinance')
 
 
+def _ocr_document_is_locked(doc):
+    extracted_data = doc.extracted_data if isinstance(doc.extracted_data, dict) else {}
+    return (
+        doc.status == DocumentOCR.Status.PROCESSING
+        or bool(doc.linked_invoice_id)
+        or bool(extracted_data.get('inventory_confirmation'))
+    )
+
+
 def _serialize_ocr_document(doc):
-    allowed_actions = ['validate', 'retry']
+    extracted_data = doc.extracted_data if isinstance(doc.extracted_data, dict) else {}
+    has_inventory_confirmation = bool(extracted_data.get('inventory_confirmation'))
+    can_manage = not _ocr_document_is_locked(doc)
+    allowed_actions = []
+    if (
+        doc.status != DocumentOCR.Status.CANCELLED
+        and not _ocr_document_is_locked(doc)
+    ):
+        allowed_actions.extend(['validate', 'retry'])
+    if can_manage:
+        allowed_actions.append('delete')
+        if doc.status != DocumentOCR.Status.CANCELLED:
+            allowed_actions.append('cancel')
     if doc.document_type in {
         DocumentOCR.DocumentType.INVOICE,
         DocumentOCR.DocumentType.SUPPLIER_INVOICE,
         DocumentOCR.DocumentType.RECEIPT,
-    } and not doc.linked_invoice_id:
+    } and not doc.linked_invoice_id and doc.status != DocumentOCR.Status.CANCELLED:
         allowed_actions.append('create_supplier_invoice')
         allowed_actions.append('create_customer_invoice')
     if doc.document_type in {
@@ -38,8 +60,10 @@ def _serialize_ocr_document(doc):
         DocumentOCR.DocumentType.STOCK_COUNT,
     }:
         allowed_actions.append('export_inventory_lines')
-        extracted_data = doc.extracted_data if isinstance(doc.extracted_data, dict) else {}
-        if not extracted_data.get('inventory_confirmation'):
+        if (
+            not has_inventory_confirmation
+            and doc.status != DocumentOCR.Status.CANCELLED
+        ):
             allowed_actions.append('prepare_inventory')
     return {
         'id': str(doc.id),
@@ -719,12 +743,73 @@ def api_ocr_document_detail(request, document_id):
 
     if request.method == 'GET':
         return JsonResponse({'document': _serialize_ocr_document(doc)})
+    if doc.status == DocumentOCR.Status.CANCELLED or _ocr_document_is_locked(doc):
+        return JsonResponse({
+            'error': 'Ce document OCR ne peut pas être relancé dans son état actuel.'
+        }, status=409)
 
     from .services_ocr import OCRService
 
     doc = OCRService().process_document(doc)
     status_code = 200 if doc.status != DocumentOCR.Status.FAILED else 422
     return JsonResponse({'document': _serialize_ocr_document(doc)}, status=status_code)
+
+
+@login_required
+@require_http_methods(["POST"])
+def api_ocr_document_cancel(request, document_id):
+    """Annule un document OCR sans supprimer sa trace."""
+    company = _get_company(request)
+    if not company:
+        return JsonResponse({'error': 'Aucune entreprise associée'}, status=400)
+
+    with transaction.atomic():
+        doc = get_object_or_404(
+            DocumentOCR.objects.select_for_update(),
+            id=document_id,
+            company=company,
+        )
+        if doc.status == DocumentOCR.Status.CANCELLED:
+            return JsonResponse({'error': 'Ce document est déjà annulé.'}, status=409)
+        if _ocr_document_is_locked(doc):
+            return JsonResponse({
+                'error': "Ce document est en cours de traitement ou déjà lié à une facture/entrée de stock."
+            }, status=409)
+        doc.status = DocumentOCR.Status.CANCELLED
+        doc.save(update_fields=['status'])
+
+    return JsonResponse({
+        'status': 'success',
+        'message': 'Document OCR annulé.',
+        'document': _serialize_ocr_document(doc),
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def api_ocr_document_delete(request, document_id):
+    """Supprime un document OCR non lié à une facture ou à un mouvement de stock."""
+    company = _get_company(request)
+    if not company:
+        return JsonResponse({'error': 'Aucune entreprise associée'}, status=400)
+
+    with transaction.atomic():
+        doc = get_object_or_404(
+            DocumentOCR.objects.select_for_update(),
+            id=document_id,
+            company=company,
+        )
+        if _ocr_document_is_locked(doc):
+            return JsonResponse({
+                'error': "Ce document est en cours de traitement ou déjà lié à une facture/entrée de stock."
+            }, status=409)
+        file_name = doc.file.name
+        file_storage = doc.file.storage
+        doc.delete()
+        if file_name:
+            transaction.on_commit(lambda: file_storage.delete(file_name))
+
+    return JsonResponse({'status': 'success', 'message': 'Document OCR supprimé.'})
 
 
 @login_required
@@ -736,6 +821,8 @@ def api_ocr_invoice_preview(request, document_id):
         return JsonResponse({'error': 'Aucune entreprise associée'}, status=400)
 
     doc = get_object_or_404(DocumentOCR, id=document_id, company=company)
+    if doc.status == DocumentOCR.Status.CANCELLED:
+        return JsonResponse({'error': 'Ce document OCR a été annulé.'}, status=409)
     if doc.linked_invoice_id:
         return JsonResponse({'error': 'Une facture est déjà liée à ce document OCR.'}, status=409)
     if doc.document_type not in {
@@ -780,6 +867,10 @@ def api_ocr_validate_document(request, document_id):
         return JsonResponse({'error': 'Aucune entreprise associée'}, status=400)
 
     doc = get_object_or_404(DocumentOCR, id=document_id, company=company)
+    if doc.status == DocumentOCR.Status.CANCELLED or _ocr_document_is_locked(doc):
+        return JsonResponse({
+            'error': 'Ce document OCR ne peut plus être validé dans son état actuel.'
+        }, status=409)
     body = _json_body(request)
     if not isinstance(body, dict):
         return JsonResponse({'error': 'Le corps de la requête doit être un objet JSON.'}, status=400)
