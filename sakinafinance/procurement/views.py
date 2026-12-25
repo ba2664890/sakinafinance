@@ -1,9 +1,12 @@
 """
 Procurement Views — SakinaFinance (DB-connected)
 """
+import json
+from uuid import UUID
+
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth.decorators import login_required
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Sum, Avg, Count, Q
 from django.core.exceptions import ValidationError
 from .forms import SupplierForm, PurchaseOrderForm, InventoryItemForm
@@ -12,6 +15,7 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from decimal import Decimal, InvalidOperation
 
+from sakinafinance.ai_engine.models import DocumentOCR
 from .models import Supplier, PurchaseOrder, PurchaseRFQ, SupplierCategory, InventoryItem, StockTransaction
 
 def _get_company(request):
@@ -167,7 +171,7 @@ def api_inventory_data(request):
     if not company:
         return JsonResponse({'error': 'No company'}, status=400)
 
-    items = InventoryItem.objects.filter(company=company)
+    items = InventoryItem.objects.filter(company=company, is_active=True)
     
     # Stats
     total_items = items.count()
@@ -209,7 +213,7 @@ def api_inventory_data(request):
         'out_of_stock_count': out_of_stock,
         'inventory_value': float(total_value),
         'items': item_list,
-        'items_list': list(items.values('id', 'name', 'sku')),
+        'items_list': list(items.values('id', 'name', 'sku', 'unit_measure', 'unit_cost', 'current_stock')),
         'transactions': transaction_data,
     }
     return JsonResponse(data)
@@ -327,16 +331,33 @@ def api_inventory_item_create(request):
     company = _get_company(request)
     if not company:
         return JsonResponse({'status': 'error', 'message': "Aucune entreprise n'est associée à cet utilisateur."}, status=400)
-    name = request.POST.get('name')
-    sku = request.POST.get('sku')
+    name = (request.POST.get('name') or '').strip()
+    if not name:
+        return JsonResponse({'status': 'error', 'message': "Le nom de l'article est obligatoire."}, status=400)
+    sku = (request.POST.get('sku') or '').strip()
     unit = request.POST.get('unit', 'unit')
-    min_stock = Decimal(request.POST.get('min_stock_level', '10'))
+    item_type = request.POST.get('item_type', InventoryItem.ItemType.FINISHED_GOOD)
+    try:
+        min_stock = Decimal(request.POST.get('min_stock_level', '10'))
+        unit_cost = Decimal(request.POST.get('unit_cost', '0'))
+    except (InvalidOperation, TypeError, ValueError):
+        return JsonResponse({'status': 'error', 'message': "Le seuil et le coût unitaire doivent être des nombres valides."}, status=400)
+    if not min_stock.is_finite() or min_stock < 0 or not unit_cost.is_finite() or unit_cost < 0:
+        return JsonResponse({'status': 'error', 'message': "Le seuil et le coût unitaire doivent être positifs ou nuls."}, status=400)
+    if item_type not in InventoryItem.ItemType.values:
+        return JsonResponse({'status': 'error', 'message': "Le type d'article sélectionné est invalide."}, status=400)
+    if not unit or len(unit) > 20:
+        return JsonResponse({'status': 'error', 'message': "L'unité de mesure est invalide."}, status=400)
 
+    if len(sku) > 50:
+        return JsonResponse({'status': 'error', 'message': 'Le SKU ne peut pas dépasser 50 caractères.'}, status=400)
+    if sku and InventoryItem.objects.filter(sku=sku).exists():
+        return JsonResponse({'status': 'error', 'message': 'Ce SKU existe déjà. Sélectionnez l’article existant.'}, status=400)
     if not sku:
         base_sku = f"SKU-{timezone.now().strftime('%Y%m%d')}"
         sku = base_sku
         suffix = 1
-        while InventoryItem.objects.filter(company=company, sku=sku).exists():
+        while InventoryItem.objects.filter(sku=sku).exists():
             sku = f"{base_sku}-{suffix:03d}"
             suffix += 1
 
@@ -344,14 +365,24 @@ def api_inventory_item_create(request):
         company=company,
         name=name,
         sku=sku,
+        item_type=item_type,
         unit_measure=unit,
-        min_stock_level=min_stock
+        min_stock_level=min_stock,
+        unit_cost=unit_cost,
     )
     
     return JsonResponse({
         'status': 'success',
         'message': 'Article créé',
-        'item': {'id': str(item.id), 'name': item.name}
+        'item': {
+            'id': str(item.id),
+            'name': item.name,
+            'sku': item.sku,
+            'item_type': item.item_type,
+            'unit_measure': item.unit_measure,
+            'unit_cost': str(item.unit_cost),
+            'current_stock': str(item.current_stock),
+        }
     })
 
 
@@ -364,20 +395,18 @@ def api_stock_transaction_create(request):
         return JsonResponse({'status': 'error', 'message': "Aucune entreprise n'est associée à cet utilisateur."}, status=400)
     item_id = request.POST.get('inventory_item')
     trans_type = (request.POST.get('transaction_type') or '').lower()
-    if trans_type in {'in', 'out', 'adj', 'return'}:
-        normalized_type = trans_type
-    elif trans_type == 'in':
-        normalized_type = 'in'
-    elif trans_type == 'out':
-        normalized_type = 'out'
-    elif trans_type == 'IN'.lower():
-        normalized_type = 'in'
-    elif trans_type == 'OUT'.lower():
-        normalized_type = 'out'
-    else:
-        normalized_type = 'in'
-    quantity = Decimal(request.POST.get('quantity', '0'))
-    unit_price = Decimal(request.POST.get('unit_price', '0'))
+    if trans_type not in StockTransaction.TransactionType.values:
+        return JsonResponse({'status': 'error', 'message': "Le type de mouvement est invalide."}, status=400)
+    normalized_type = trans_type
+    try:
+        quantity = Decimal(request.POST.get('quantity', '0'))
+        unit_price = Decimal(request.POST.get('unit_price', '0'))
+    except (InvalidOperation, TypeError, ValueError):
+        return JsonResponse({'status': 'error', 'message': "La quantité et le coût unitaire doivent être des nombres valides."}, status=400)
+    if not quantity.is_finite() or not unit_price.is_finite() or quantity < 0 or unit_price < 0:
+        return JsonResponse({'status': 'error', 'message': "La quantité et le coût unitaire doivent être positifs ou nuls."}, status=400)
+    if trans_type != StockTransaction.TransactionType.ADJUSTMENT and quantity == 0:
+        return JsonResponse({'status': 'error', 'message': "La quantité du mouvement doit être supérieure à zéro."}, status=400)
     reference = request.POST.get('reference')
     
     item = get_object_or_404(InventoryItem, id=item_id, company=company)
@@ -407,3 +436,140 @@ def api_stock_transaction_create(request):
         return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
     except Exception:
         return JsonResponse({'status': 'error', 'message': 'Erreur lors de l’enregistrement'}, status=500)
+
+
+@require_POST
+@login_required
+def api_ocr_inventory_apply(request, document_id):
+    """Confirm OCR inventory lines and apply the corresponding stock operation."""
+    company = _get_company(request)
+    if not company:
+        return JsonResponse({'status': 'error', 'message': "Aucune entreprise n'est associée à cet utilisateur."}, status=400)
+    try:
+        payload = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'status': 'error', 'message': 'Le corps de la requête doit être un JSON valide.'}, status=400)
+    if not isinstance(payload, dict) or not isinstance(payload.get('items'), list) or not payload['items']:
+        return JsonResponse({'status': 'error', 'message': 'Sélectionnez au moins une ligne d’inventaire.'}, status=400)
+    if len(payload['items']) > 80:
+        return JsonResponse({'status': 'error', 'message': 'Un document ne peut pas contenir plus de 80 lignes.'}, status=400)
+
+    allowed_types = {
+        DocumentOCR.DocumentType.DELIVERY_NOTE,
+        DocumentOCR.DocumentType.RECEIPT_NOTE,
+        DocumentOCR.DocumentType.STOCK_COUNT,
+        DocumentOCR.DocumentType.PURCHASE_ORDER,
+    }
+    movement_types = {
+        DocumentOCR.DocumentType.DELIVERY_NOTE: StockTransaction.TransactionType.IN,
+        DocumentOCR.DocumentType.RECEIPT_NOTE: StockTransaction.TransactionType.IN,
+        DocumentOCR.DocumentType.STOCK_COUNT: StockTransaction.TransactionType.ADJUSTMENT,
+    }
+
+    try:
+        with transaction.atomic():
+            document = get_object_or_404(
+                DocumentOCR.objects.select_for_update(),
+                id=document_id,
+                company=company,
+            )
+            if document.document_type not in allowed_types:
+                return JsonResponse({'status': 'error', 'message': 'Ce type de document ne peut pas mettre à jour l’inventaire.'}, status=400)
+            if document.status == DocumentOCR.Status.FAILED:
+                return JsonResponse({'status': 'error', 'message': 'Le document OCR est en échec et ne peut pas être appliqué.'}, status=400)
+            data = document.extracted_data if isinstance(document.extracted_data, dict) else {}
+            if data.get('inventory_confirmation'):
+                return JsonResponse({'status': 'error', 'message': 'Les lignes de ce document ont déjà été confirmées.'}, status=409)
+
+            item_ids = []
+            normalized_lines = []
+            movement_type = movement_types.get(document.document_type)
+            for line_number, row in enumerate(payload['items'], start=1):
+                if not isinstance(row, dict):
+                    return JsonResponse({'status': 'error', 'message': f'La ligne {line_number} est invalide.'}, status=400)
+                try:
+                    item_id = UUID(str(row.get('item_id')))
+                    quantity = Decimal(str(row.get('quantity'))).quantize(Decimal('0.001'))
+                    unit_cost = Decimal(str(row.get('unit_cost', '0'))).quantize(Decimal('0.01'))
+                except (ValueError, TypeError, InvalidOperation):
+                    return JsonResponse({'status': 'error', 'message': f'La quantité, le coût ou l’article de la ligne {line_number} est invalide.'}, status=400)
+                if (
+                    not quantity.is_finite()
+                    or not unit_cost.is_finite()
+                    or quantity < 0
+                    or unit_cost < 0
+                    or (document.document_type != DocumentOCR.DocumentType.STOCK_COUNT and quantity == 0)
+                ):
+                    return JsonResponse({'status': 'error', 'message': f'La quantité et le coût de la ligne {line_number} doivent être positifs ou nuls.'}, status=400)
+                item_ids.append(item_id)
+                normalized_lines.append({
+                    'item_id': item_id,
+                    'quantity': quantity,
+                    'unit_cost': unit_cost,
+                    'description': str(row.get('description') or '').strip()[:255],
+                })
+
+            if document.document_type == DocumentOCR.DocumentType.STOCK_COUNT and len(set(item_ids)) != len(item_ids):
+                return JsonResponse({'status': 'error', 'message': 'Un article ne peut apparaître qu’une seule fois dans un inventaire physique.'}, status=400)
+
+            items_by_id = {
+                item.id: item
+                for item in InventoryItem.objects.select_for_update().filter(
+                    company=company,
+                    is_active=True,
+                    id__in=item_ids,
+                )
+            }
+            if len(items_by_id) != len(set(item_ids)):
+                return JsonResponse({'status': 'error', 'message': 'Un article sélectionné est invalide ou appartient à une autre entreprise.'}, status=400)
+
+            reference_prefix = f'OCR-{document.id}-'
+            if movement_type and StockTransaction.objects.filter(
+                item__company=company,
+                reference__startswith=reference_prefix,
+            ).exists():
+                return JsonResponse({'status': 'error', 'message': 'Un mouvement existe déjà pour ce document OCR.'}, status=409)
+
+            transactions = []
+            confirmed_lines = []
+            for line_number, line in enumerate(normalized_lines, start=1):
+                item = items_by_id[line['item_id']]
+                unit_cost = line['unit_cost'] or item.unit_cost
+                if movement_type:
+                    stock_transaction = StockTransaction.objects.create(
+                        item=item,
+                        transaction_type=movement_type,
+                        quantity=line['quantity'],
+                        unit_cost=unit_cost,
+                        reference=f'{reference_prefix}{line_number}',
+                        notes=f"Document OCR : {document.filename}. {line['description']}".strip(),
+                        performed_by=request.user,
+                    )
+                    transactions.append(str(stock_transaction.id))
+                confirmed_lines.append({
+                    'item_id': str(item.id),
+                    'sku': item.sku,
+                    'description': line['description'],
+                    'quantity': str(line['quantity']),
+                    'unit_cost': str(unit_cost),
+                })
+
+            data['inventory_confirmation'] = {
+                'document_type': document.document_type,
+                'movement_type': movement_type or '',
+                'confirmed_at': timezone.now().isoformat(),
+                'lines': confirmed_lines,
+            }
+            document.extracted_data = data
+            document.status = DocumentOCR.Status.VALIDATED
+            document.save(update_fields=['extracted_data', 'status'])
+
+        message = (
+            'Articles vérifiés. Aucun mouvement de stock n’a été enregistré pour un bon de commande.'
+            if not movement_type
+            else 'Inventaire confirmé et mouvements de stock enregistrés.'
+        )
+        return JsonResponse({'status': 'success', 'message': message, 'transactions': transactions})
+    except ValidationError as exc:
+        message = exc.messages[0] if exc.messages else 'La quantité ne peut pas être appliquée au stock.'
+        return JsonResponse({'status': 'error', 'message': message}, status=400)

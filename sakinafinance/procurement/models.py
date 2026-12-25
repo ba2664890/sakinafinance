@@ -371,7 +371,11 @@ class StockTransaction(models.Model):
         is_new = self._state.adding
         if is_new:
             item = self.item
-            if self.transaction_type in ['in', 'return']:
+            if self.transaction_type == self.TransactionType.ADJUSTMENT:
+                if self.quantity < 0:
+                    raise DjangoValidationError("Le stock constaté ne peut pas être négatif.")
+                item.current_stock = self.quantity
+            elif self.transaction_type in ['in', 'return']:
                 item.current_stock += self.quantity
             else:
                 if item.current_stock < self.quantity:

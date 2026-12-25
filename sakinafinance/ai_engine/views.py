@@ -38,6 +38,9 @@ def _serialize_ocr_document(doc):
         DocumentOCR.DocumentType.STOCK_COUNT,
     }:
         allowed_actions.append('export_inventory_lines')
+        extracted_data = doc.extracted_data if isinstance(doc.extracted_data, dict) else {}
+        if not extracted_data.get('inventory_confirmation'):
+            allowed_actions.append('prepare_inventory')
     return {
         'id': str(doc.id),
         'filename': doc.filename,

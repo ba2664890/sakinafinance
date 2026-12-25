@@ -236,8 +236,9 @@
                     </div>
                     <div class="row g-3 mb-3">
                         <div class="col-md-6">
-                            <label class="form-label small fw-bold">Quantité</label>
-                            <input type="number" step="0.01" class="form-control rounded-12" name="quantity" required>
+                            <label class="form-label small fw-bold" id="stockQuantityLabel">Quantité</label>
+                            <input type="number" step="0.001" min="0" class="form-control rounded-12" name="quantity" required>
+                            <div class="small text-muted mt-1" id="stockQuantityHelp"></div>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label small fw-bold">Prix Unitaire (Est.)</label>
@@ -272,11 +273,20 @@
                         <label class="form-label small fw-bold">Nom de l'article</label>
                         <input type="text" class="form-control rounded-12" name="name" required>
                     </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold">Type d'article</label>
+                        <select class="form-select rounded-12" name="item_type">
+                            <option value="finished">Produit fini</option>
+                            <option value="raw">Matière première</option>
+                            <option value="consumable">Consommable</option>
+                            <option value="service">Service</option>
+                        </select>
+                    </div>
                     <div class="row g-3 mb-3">
                         <div class="col-md-6">
                             <label class="form-label small fw-bold">SKU / Code</label>
-                            <input type="text" class="form-control rounded-12" name="sku" placeholder="Auto (ex: SKU-0001)" disabled>
-                            <div class="small text-muted mt-1">Le SKU est généré automatiquement.</div>
+                            <input type="text" class="form-control rounded-12" name="sku" placeholder="Auto (ex: SKU-0001)" maxlength="50">
+                            <div class="small text-muted mt-1">Le SKU OCR peut être repris. Laisse vide pour le générer automatiquement.</div>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label small fw-bold">Unité</label>
@@ -287,6 +297,10 @@
                                 <option value="liter">Litre (l)</option>
                             </select>
                         </div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold">Coût unitaire estimé</label>
+                        <input type="number" class="form-control rounded-12" name="unit_cost" value="0" min="0" step="0.01">
                     </div>
                     <div class="mb-3">
                         <label class="form-label small fw-bold">Seuil d'alerte (Min)</label>
@@ -304,6 +318,19 @@
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     loadInventoryData();
+
+    const stockTypeSelect = document.querySelector('#stockTransForm [name="transaction_type"]');
+    const stockQuantityLabel = document.getElementById('stockQuantityLabel');
+    const stockQuantityHelp = document.getElementById('stockQuantityHelp');
+    const updateStockQuantityLabel = () => {
+        const isAdjustment = stockTypeSelect?.value === 'adj';
+        stockQuantityLabel.textContent = isAdjustment ? 'Stock physique constaté' : 'Quantité';
+        stockQuantityHelp.textContent = isAdjustment
+            ? 'Saisis le stock total réellement compté ; le stock actuel sera remplacé par cette valeur.'
+            : '';
+    };
+    stockTypeSelect?.addEventListener('change', updateStockQuantityLabel);
+    updateStockQuantityLabel();
 
     async function loadInventoryData() {
         try {
@@ -347,8 +374,8 @@ document.addEventListener('DOMContentLoaded', function() {
                         <span class="trans-name">${t.item}</span>
                         <span class="trans-meta text-muted">${t.date} • ${t.ref}</span>
                     </div>
-                    <div class="trans-qty ${t.type.includes('Entrée') ? 'qty-in' : 'qty-out'}">
-                        ${t.type.includes('Entrée') ? '+' : '-'}${t.qty}
+                    <div class="trans-qty ${t.type.includes('Ajustement') ? '' : t.type.includes('Entrée') ? 'qty-in' : 'qty-out'}">
+                        ${t.type.includes('Ajustement') ? '=' : t.type.includes('Entrée') ? '+' : '-'}${t.qty}
                     </div>
                 </div>
             `).join('');
@@ -364,6 +391,7 @@ document.addEventListener('DOMContentLoaded', function() {
             console.error('Error loading inventory data:', error);
         }
     }
+    window.loadInventoryData = loadInventoryData;
 
     // Handle Item Creation Form
     const itemForm = document.getElementById('itemForm');
@@ -379,9 +407,22 @@ document.addEventListener('DOMContentLoaded', function() {
                 });
                 const res = await response.json();
                 if (res.status === 'success') {
+                    const ocrCreate = window.inventoryOCRCreateContext;
+                    if (ocrCreate && !res.item?.id) {
+                        alert("L'article a été créé, mais son identifiant est absent de la réponse.");
+                        return;
+                    }
+                    if (ocrCreate) {
+                        ocrCreate.state.items.push(res.item);
+                        ocrCreate.state.selectedItems[ocrCreate.lineIndex] = res.item.id;
+                    }
                     bootstrap.Modal.getInstance(document.getElementById('itemModal')).hide();
-                    loadInventoryData();
                     itemForm.reset();
+                    if (ocrCreate) {
+                        loadInventoryData();
+                        return;
+                    }
+                    loadInventoryData();
                 } else {
                     alert(res.message);
                 }
@@ -390,6 +431,12 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         });
     }
+    document.getElementById('itemModal')?.addEventListener('hidden.bs.modal', () => {
+        const ocrCreate = window.inventoryOCRCreateContext;
+        if (!ocrCreate) return;
+        window.inventoryOCRCreateContext = null;
+        window.openOCRInventoryReview(ocrCreate.state);
+    });
 
     // Handle Stock Transaction Form
     const stockTransForm = document.getElementById('stockTransForm');

@@ -615,6 +615,7 @@
                             <option value="delivery_note" {% if ocr_default_type == 'delivery_note' %}selected{% endif %}>Bon de livraison</option>
                             <option value="receipt_note">Bon de réception</option>
                             <option value="stock_count">Fiche d'inventaire</option>
+                            <option value="purchase_order">Bon de commande</option>
                         {% elif ocr_default_type == 'payslip' %}
                             <option value="payslip" selected>Bulletin de paie</option>
                             <option value="contract">Contrat RH</option>
@@ -694,6 +695,8 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
     }
 
     window.renderOCRItem = function renderOCRItem(doc, widgetId) {
+        window.ocrDocumentCache = window.ocrDocumentCache || {};
+        window.ocrDocumentCache[doc.id] = doc;
         const extracted = doc.extracted_data || {};
         const summary = extracted.summary || {};
         const validStatuses = ['uploaded', 'processing', 'extracted', 'validated', 'failed'];
@@ -701,6 +704,8 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
         const confidence = Math.max(0, Math.min(100, Math.round(Number(doc.confidence_score) || 0)));
         const canCreateInvoice = (doc.allowed_actions || []).includes('create_supplier_invoice');
         const canExportInventory = (doc.allowed_actions || []).includes('export_inventory_lines');
+        const canPrepareInventory = widgetId === 'inv'
+            && (doc.allowed_actions || []).includes('prepare_inventory');
         const value = (fieldValue) => {
             const formatted = window.formatOCRValue(fieldValue);
             return formatted
@@ -768,7 +773,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             ? `<div class="ocr-error-message"><strong>Traitement incomplet :</strong> ${window.escapeOCRHtml(doc.error_message)}</div>`
             : '';
         const reviewPanel = extracted.quality?.needs_review
-            ? `<div class="ocr-review-message">Certaines informations sont absentes ou incertaines. Vérifiez les données avant de créer la facture.</div>`
+            ? `<div class="ocr-review-message">Certaines informations sont absentes ou incertaines. Vérifiez les données avant ${canPrepareInventory ? 'de valider le stock' : 'de créer la facture'}.</div>`
             : '';
 
         return `<article class="ocr-item-premium" data-id="${docId}" data-widget-id="${safeWidgetId}">
@@ -832,6 +837,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             <div class="ocr-feedback" data-ocr-feedback hidden role="status" aria-live="polite"></div>
             <div class="ocr-action-bar">
                 ${canCreateInvoice ? `<button type="button" class="ocr-btn-premium success" onclick="createInvoiceFromOCR('${docId}', 'supplier', this)"><i class="bi bi-file-earmark-plus"></i> Préparer la facture</button>` : ''}
+                ${canPrepareInventory ? `<button type="button" class="ocr-btn-premium success" onclick="prepareOCRInventory('${docId}', '${safeWidgetId}', this)"><i class="bi bi-box-seam"></i> Préparer le stock</button>` : ''}
                 <button type="button" class="ocr-btn-premium primary" onclick="validateOCR('${docId}', this)"><i class="bi bi-check2"></i> Confirmer l’OCR</button>
                 <button type="button" class="ocr-btn-premium warning" onclick="retryOCR('${docId}', this)"><i class="bi bi-arrow-clockwise"></i> Relancer l’OCR</button>
                 ${canExportInventory ? `<button type="button" class="ocr-btn-premium primary" onclick="exportOCRLines('${docId}', this)"><i class="bi bi-download"></i> Export CSV</button>` : ''}
@@ -853,7 +859,7 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             if (filterType === 'supplier_invoice') {
                 docs = docs.filter(d => ['supplier_invoice', 'receipt', 'invoice', 'purchase_order'].includes(d.document_type));
             } else if (filterType === 'delivery_note') {
-                docs = docs.filter(d => ['delivery_note', 'receipt_note', 'stock_count'].includes(d.document_type));
+                docs = docs.filter(d => ['delivery_note', 'receipt_note', 'stock_count', 'purchase_order'].includes(d.document_type));
             } else if (filterType === 'payslip') {
                 docs = docs.filter(d => ['payslip', 'contract'].includes(d.document_type));
             }
@@ -981,6 +987,224 @@ if (typeof window.ocrWidgetLoaded === 'undefined') {
             return;
         }
         openOCRInvoiceReview(id, widgetId, invoiceType, button);
+    }
+
+    window.prepareOCRInventory = async function prepareOCRInventory(id, widgetId, button) {
+        if (button) {
+            button.disabled = true;
+            button.textContent = 'Préparation...';
+        }
+        try {
+            const document = window.ocrDocumentCache?.[id];
+            if (!document) {
+                showOCRFeedback(id, "Les données OCR enregistrées ne sont pas disponibles. Actualisez l’historique.", 'error');
+                return;
+            }
+            const extracted = document.extracted_data || {};
+            const lines = extracted.inventory || extracted.line_items || [];
+            if (!Array.isArray(lines) || !lines.length) {
+                showOCRFeedback(id, "Aucune ligne d’inventaire n’a été détectée dans ce document.", 'error');
+                return;
+            }
+
+            const inventoryResponse = await fetch('/procurement/api/inventory/');
+            const inventory = await inventoryResponse.json();
+            if (!inventoryResponse.ok) {
+                showOCRFeedback(id, inventory.error || "Impossible de charger le catalogue d’articles.", 'error');
+                return;
+            }
+
+            const items = inventory.items_list || [];
+            const selectedItems = lines.map((line) => {
+                const sku = String(line?.sku || '').trim().toLowerCase();
+                const description = String(line?.description || line?.label || '').trim().toLowerCase();
+                const match = items.find((item) => sku && String(item.sku || '').toLowerCase() === sku)
+                    || items.find((item) => description && String(item.name || '').trim().toLowerCase() === description);
+                return match?.id || '';
+            });
+            openOCRInventoryReview({
+                documentId: id,
+                widgetId,
+                document,
+                items,
+                lines,
+                selectedItems
+            });
+        } catch (error) {
+            console.error('OCR inventory preparation failed:', error);
+            showOCRFeedback(id, "Impossible de préparer les lignes d’inventaire.", 'error');
+        } finally {
+            if (button) {
+                button.disabled = false;
+                button.textContent = 'Préparer le stock';
+            }
+        }
+    }
+
+    window.openOCRInventoryReview = function openOCRInventoryReview(state) {
+        const { document: ocrDocument, documentId, widgetId, lines, items } = state;
+        const root = document.getElementById(`ocrReviewRoot_${widgetId}`) || document.body;
+        root.querySelector('dialog')?.remove();
+        const esc = window.escapeOCRHtml;
+        const documentType = ocrDocument.document_type;
+        const operationMessage = documentType === 'stock_count'
+            ? 'Les quantités ci-dessous sont les stocks physiques finaux. La confirmation remplacera le stock actuel par chaque quantité comptée.'
+            : documentType === 'purchase_order'
+                ? 'Les articles seront vérifiés, mais un bon de commande ne modifie pas le stock avant la réception.'
+                : 'Les quantités confirmées seront enregistrées comme entrées en stock.';
+        const itemOptions = (selectedId) => [
+            '<option value="">Sélectionner un article…</option>',
+            ...items.map((item) => {
+                const currentStock = Number(item.current_stock || 0);
+                const unit = item.unit_measure || 'unité';
+                return `<option value="${esc(item.id)}" ${item.id === selectedId ? 'selected' : ''}>${esc(item.name)} [${esc(item.sku)}] — ${esc(currentStock)} ${esc(unit)}</option>`;
+            })
+        ].join('');
+        const numberValue = (value) => {
+            if (value === null || value === undefined || value === '') return '';
+            const parsed = Number(String(value).replace(',', '.'));
+            return Number.isFinite(parsed) ? String(parsed) : '';
+        };
+        const rows = lines.map((line, index) => {
+            const quantity = numberValue(line?.quantity);
+            const lineTotal = numberValue(line?.total);
+            const unitPrice = numberValue(line?.unit_price)
+                || (quantity && lineTotal ? (Number(lineTotal) / Number(quantity)).toFixed(2) : '');
+            return `<tr data-inventory-line="${index}">
+                <td>
+                    <input class="form-control form-control-sm mb-2" name="description" value="${esc(line?.description || line?.label || '')}" required>
+                    <select class="form-select form-select-sm" name="item_id" required>${itemOptions(state.selectedItems[index])}</select>
+                    <button type="button" class="btn btn-sm btn-outline-primary mt-2" data-create-inventory-item="${index}">
+                        <i class="bi bi-plus-circle me-1"></i>Créer cet article
+                    </button>
+                </td>
+                <td>
+                    <div class="small text-muted mb-1">Unité OCR : ${esc(line?.unit || 'non détectée')}</div>
+                    <input class="form-control form-control-sm" type="number" min="0" step="0.001" name="quantity" value="${esc(quantity)}" required>
+                </td>
+                <td><input class="form-control form-control-sm" type="number" min="0" step="0.01" name="unit_cost" value="${esc(unitPrice)}"></td>
+            </tr>`;
+        }).join('');
+        const dialog = document.createElement('dialog');
+        dialog.id = `ocrInventoryReview_${widgetId}`;
+        dialog.className = 'ocr-review-dialog';
+        dialog.innerHTML = `<form class="ocr-review-form">
+            <div class="ocr-review-header">
+                <div><strong>Vérifier les lignes d’inventaire</strong><div class="small text-muted">${esc(ocrDocument.filename || '')}</div></div>
+                <button type="button" class="btn-close" data-inventory-review-close aria-label="Fermer"></button>
+            </div>
+            <div class="ocr-review-body">
+                <div class="small text-muted">${operationMessage}</div>
+                <section class="ocr-review-section">
+                    <div class="ocr-review-line-preview">
+                        <table><thead><tr><th>Désignation et article</th><th>${documentType === 'stock_count' ? 'Stock constaté' : 'Quantité'}</th><th>Coût unitaire</th></tr></thead>
+                        <tbody>${rows}</tbody></table>
+                    </div>
+                </section>
+            </div>
+            <div class="ocr-review-error" role="alert" hidden></div>
+            <div class="ocr-review-footer">
+                <button type="button" class="btn btn-outline-secondary" data-inventory-review-close>Annuler</button>
+                <button type="submit" class="btn btn-primary">Confirmer l’inventaire</button>
+            </div>
+        </form>`;
+        root.appendChild(dialog);
+        dialog.querySelectorAll('[data-inventory-review-close]').forEach((closeButton) => {
+            closeButton.addEventListener('click', () => dialog.close());
+        });
+        dialog.addEventListener('close', () => dialog.remove(), { once: true });
+
+        dialog.querySelectorAll('[data-create-inventory-item]').forEach((createButton) => {
+            createButton.addEventListener('click', () => {
+                const lineIndex = Number(createButton.dataset.createInventoryItem);
+                dialog.querySelectorAll('[data-inventory-line]').forEach((row) => {
+                    const index = Number(row.dataset.inventoryLine);
+                    state.lines[index] = {
+                        ...state.lines[index],
+                        description: row.querySelector('[name="description"]').value,
+                        quantity: row.querySelector('[name="quantity"]').value,
+                        unit_price: row.querySelector('[name="unit_cost"]').value
+                    };
+                    state.selectedItems[index] = row.querySelector('[name="item_id"]').value;
+                });
+                window.inventoryOCRCreateContext = { state, lineIndex };
+                dialog.addEventListener('close', () => {
+                    const itemForm = document.getElementById('itemForm');
+                    const line = state.lines[lineIndex];
+                    const normalizedUnit = String(line.unit || 'unit').trim().toLowerCase()
+                        .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                    const unitNames = {
+                        pcs: 'unit', piece: 'unit', pieces: 'unit', u: 'unit', unite: 'unit', unites: 'unit',
+                        l: 'liter', litre: 'liter', litres: 'liter'
+                    };
+                    const selectedUnit = unitNames[normalizedUnit] || normalizedUnit;
+                    itemForm.elements.name.value = line.description || line.label || '';
+                    itemForm.elements.sku.value = line.sku || '';
+                    itemForm.elements.item_type.value = 'finished';
+                    itemForm.elements.unit.value = ['unit', 'kg', 'm', 'liter'].includes(selectedUnit)
+                        ? selectedUnit
+                        : 'unit';
+                    itemForm.elements.unit_cost.value = numberValue(line.unit_price) || '0';
+                    itemForm.elements.min_stock_level.value = '10';
+                    bootstrap.Modal.getOrCreateInstance(document.getElementById('itemModal')).show();
+                }, { once: true });
+                dialog.close();
+            });
+        });
+
+        dialog.querySelector('form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const form = dialog.querySelector('form');
+            const submitButton = form.querySelector('[type="submit"]');
+            const error = dialog.querySelector('.ocr-review-error');
+            const selectedLines = [...dialog.querySelectorAll('[data-inventory-line]')].map((row) => ({
+                item_id: row.querySelector('[name="item_id"]').value,
+                description: row.querySelector('[name="description"]').value,
+                quantity: row.querySelector('[name="quantity"]').value,
+                unit_cost: row.querySelector('[name="unit_cost"]').value || '0'
+            }));
+            if (selectedLines.some((line) => !line.item_id || !line.quantity)) {
+                error.textContent = 'Sélectionnez un article et complétez chaque quantité.';
+                error.hidden = false;
+                return;
+            }
+
+            submitButton.disabled = true;
+            submitButton.textContent = 'Enregistrement...';
+            try {
+                const csrf = document.querySelector('[name=csrfmiddlewaretoken]')?.value || '';
+                const response = await fetch(`/procurement/api/inventory/ocr/${documentId}/apply/`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': csrf
+                    },
+                    body: JSON.stringify({ items: selectedLines })
+                });
+                const result = await response.json();
+                if (!response.ok) {
+                    error.textContent = result.message || "Impossible d’enregistrer les lignes d’inventaire.";
+                    error.hidden = false;
+                    return;
+                }
+
+                dialog.close();
+                await window.fetchOCRHistory(widgetId, 'delivery_note');
+                if (typeof window.loadInventoryData === 'function') {
+                    await window.loadInventoryData();
+                }
+                showOCRFeedback(documentId, result.message || 'Inventaire confirmé.');
+            } catch (error) {
+                console.error('OCR inventory confirmation failed:', error);
+                error.textContent = "Erreur réseau. Les données n'ont pas été envoyées.";
+                error.hidden = false;
+            } finally {
+                submitButton.disabled = false;
+                submitButton.textContent = 'Confirmer l’inventaire';
+            }
+        });
+        dialog.showModal();
+        return true;
     }
 
     window.openOCRInvoiceReview = async function openOCRInvoiceReview(

@@ -21,4 +21,5 @@ urlpatterns = [
     path('api/po/create/', views.api_po_create, name='api_po_create'),
     path('api/inventory/items/create/', views.api_inventory_item_create, name='api_inventory_item_create'),
     path('api/inventory/stock-movements/', views.api_stock_transaction_create, name='api_stock_transaction_create'),
+    path('api/inventory/ocr/<uuid:document_id>/apply/', views.api_ocr_inventory_apply, name='api_ocr_inventory_apply'),
 ]
