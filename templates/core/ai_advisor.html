@@ -480,6 +480,10 @@
                 </div>
             </div>
             <div class="d-flex align-items-center gap-3">
+                <button type="button" id="newAdvisorChat"
+                    class="btn btn-sm btn-outline-primary rounded-pill fw-600">
+                    <i class="bi bi-plus-lg me-1"></i> Nouvelle discussion
+                </button>
                 <div class="text-end d-none d-md-block">
                     <div class="small text-muted opacity-50" style="font-size: 0.6rem; letter-spacing: 1px">SYNC STATUS
                     </div>
@@ -537,30 +541,6 @@
     </div>
 
     <div class="sidebar-panel">
-        <!-- Health Score -->
-        <div class="premium-card text-center">
-            <h6 class="text-muted small fw-800 tracking-widest uppercase mb-4">Score de Santé IA</h6>
-            <div class="score-circle mx-auto position-relative" style="width: 140px; height: 140px;">
-                <svg viewBox="0 0 100 100" class="w-100 h-100">
-                    <circle cx="50" cy="50" r="45" fill="none" stroke="#f1f5f9" stroke-width="8"></circle>
-                    <circle cx="50" cy="50" r="45" fill="none" stroke="url(#scoreGrad)" stroke-width="8"
-                        stroke-dasharray="283" stroke-dashoffset="56" stroke-linecap="round"
-                        transform="rotate(-90 50 50)"></circle>
-                    <defs>
-                        <linearGradient id="scoreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                            <stop offset="0%" stop-color="#2563eb"></stop>
-                            <stop offset="100%" stop-color="#7c3aed"></stop>
-                        </linearGradient>
-                    </defs>
-                </svg>
-                <div class="position-absolute top-50 start-50 translate-middle text-center score-percentage">
-                    <div class="h2 fw-900 mb-0 text-dark">{{ confidence|default:"82" }}</div>
-                    <div class="small fw-900 text-success" style="font-size: 0.7rem">STABLE</div>
-                </div>
-            </div>
-            <p class="small text-muted mt-3 mb-0 px-2">Indice basé sur l'analyse de tous vos flux financiers en cours.
-            </p>
-        </div>
 
         <!-- Quick Access -->
         <div class="premium-card">
@@ -662,6 +642,8 @@
     const inputField = document.getElementById('userInputField');
     const interactForm = document.getElementById('aiInteractForm');
     const thinking = document.getElementById('thinking-indicator');
+    const chatState = { activeSessionId: null, pending: false };
+    const chatSessionsUrl = '{% url "api_chat_sessions" %}';
 
     Chart.defaults.color = '#64748b';
     Chart.defaults.font.family = 'Outfit';
@@ -712,31 +694,112 @@
         messageFlow.scrollTop = messageFlow.scrollHeight;
     }
 
+    async function advisorApiFetch(url, options = {}) {
+        const response = await fetch(url, {
+            ...options,
+            headers: {
+                'X-CSRFToken': '{{ csrf_token }}',
+                ...(options.headers || {}),
+            },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(data.error || `Erreur HTTP ${response.status}`);
+        }
+        return data;
+    }
+
+    async function restoreLatestAdvisorSession() {
+        const { sessions = [] } = await advisorApiFetch(chatSessionsUrl);
+        const latestSession = sessions[0];
+        if (!latestSession) return;
+
+        const detail = await advisorApiFetch(`${chatSessionsUrl}${latestSession.id}/`);
+        chatState.activeSessionId = detail.session.id;
+        messageFlow.replaceChildren();
+        const messages = detail.messages || [];
+        if (!messages.length) {
+            addMessage('Cette discussion est prête. Posez votre question pour commencer.', 'ai');
+            return;
+        }
+        messages.forEach(message => {
+            const payload = message.payload || {};
+            let text = message.content || '';
+            if (payload.insights?.length) {
+                text += `\n\n> **Insight :** ${payload.insights.join(' • ')}`;
+            }
+            const chartData = message.type === 'chart'
+                ? { chart_type: payload.chart_type, data: payload.data }
+                : null;
+            addMessage(
+                text,
+                message.role === 'user' ? 'user' : 'ai',
+                chartData,
+                payload.items,
+            );
+        });
+    }
+
+    async function startNewAdvisorChat() {
+        await advisorSessionReady;
+        if (chatState.pending) return;
+        const { session } = await advisorApiFetch(chatSessionsUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Nouvelle discussion' }),
+        });
+        chatState.activeSessionId = session.id;
+        messageFlow.replaceChildren();
+        addMessage('Nouvelle discussion prête. Posez votre question pour commencer.', 'ai');
+    }
+
     async function triggerAsk(text) {
-        if (!text) return;
-        addMessage(text, 'user');
+        const prompt = text.trim();
+        if (!prompt || chatState.pending) return;
+        chatState.pending = true;
+        const submitButton = interactForm.querySelector('button[type="submit"]');
+        if (submitButton) submitButton.disabled = true;
+        await advisorSessionReady;
+        addMessage(prompt, 'user');
         inputField.value = '';
         thinking.style.display = 'block';
         messageFlow.scrollTop = messageFlow.scrollHeight;
 
         try {
-            const resp = await fetch('{% url "api_ai_chat" %}', {
+            const data = await advisorApiFetch('{% url "api_ai_chat" %}', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}' },
-                body: JSON.stringify({ message: text })
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    message: prompt,
+                    session_id: chatState.activeSessionId,
+                })
             });
-            const data = await resp.json();
+            chatState.activeSessionId = data.session.id;
             thinking.style.display = 'none';
 
-            let responseText = data.text;
+            let responseText = data.text || 'Aucune réponse reçue.';
             if (data.insights) responseText += "\n\n> **Insight :** " + data.insights.join(' • ');
 
             addMessage(responseText, 'ai', data.type === 'chart' ? data : null, data.items);
         } catch (e) {
             thinking.style.display = 'none';
-            addMessage("Le Neural Core a rencontré une erreur matérielle. Veuillez réessayer.", 'ai');
+            addMessage(`Impossible de traiter la demande : ${e.message}`, 'ai');
+        } finally {
+            chatState.pending = false;
+            if (submitButton) submitButton.disabled = false;
         }
     }
+
+    const advisorSessionReady = restoreLatestAdvisorSession().catch(error => {
+        console.error('Impossible de restaurer la discussion IA:', error);
+        addMessage(`Impossible de charger l'historique : ${error.message}`, 'ai');
+    });
+
+    document.getElementById('newAdvisorChat').addEventListener('click', () => {
+        startNewAdvisorChat().catch(error => {
+            addMessage(`Impossible de démarrer une discussion : ${error.message}`, 'ai');
+        });
+    });
 
     interactForm.onsubmit = (e) => { e.preventDefault(); triggerAsk(inputField.value); };
 

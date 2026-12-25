@@ -15,7 +15,7 @@ from .models import (
 )
 from .services_rag import RAGService
 from sakinafinance.accounting.models import Account, Invoice, Journal, Transaction, TransactionLine
-from django.db.models import Sum, Count, Q
+from django.db.models import F, OuterRef, Subquery, Sum, Count, Q
 from decimal import Decimal
 import logging
 
@@ -84,15 +84,23 @@ def _serialize_chat_message(message):
 
 
 def _serialize_chat_session(session):
-    last_message = session.messages.order_by('-created_at').first()
+    if hasattr(session, 'last_message_content'):
+        last_message = session.last_message_content
+    else:
+        last_message = session.messages.order_by('-created_at').values_list('content', flat=True).first()
+    message_count = (
+        session.message_count
+        if hasattr(session, 'message_count')
+        else session.messages.count()
+    )
     return {
         'id': str(session.id),
         'title': session.title,
         'summary': session.summary,
         'last_intent': session.last_intent,
         'updated_at': session.updated_at.strftime('%d/%m/%Y %H:%M'),
-        'message_count': session.messages.count(),
-        'last_message': last_message.content[:120] if last_message else '',
+        'message_count': message_count,
+        'last_message': last_message[:120] if last_message else '',
     }
 
 
@@ -141,6 +149,36 @@ def _detect_intent(message):
     if any(k in lowered for k in ['risk', 'risque', 'alerte', 'anomalie']):
         return 'risk'
     return 'rag'
+
+
+def _chat_financial_metrics(company, today):
+    month_start = today.replace(day=1)
+    three_months_ago = today - timedelta(days=90)
+    totals = TransactionLine.objects.filter(
+        transaction__company=company,
+        transaction__status='posted',
+    ).aggregate(
+        revenue=Sum(
+            F('credit') - F('debit'),
+            filter=Q(account__account_class='7', transaction__date__gte=month_start),
+        ),
+        expenses=Sum(
+            F('debit') - F('credit'),
+            filter=Q(account__account_class='6', transaction__date__gte=month_start),
+        ),
+        cash=Sum(
+            F('debit') - F('credit'),
+            filter=Q(account__account_class='5'),
+        ),
+        expenses_3m=Sum(
+            F('debit') - F('credit'),
+            filter=Q(account__account_class='6', transaction__date__gte=three_months_ago),
+        ),
+    )
+    return {
+        key: totals[key] or Decimal('0')
+        for key in ('revenue', 'expenses', 'cash', 'expenses_3m')
+    }
 
 
 def _save_assistant_message(session, response):
@@ -325,11 +363,17 @@ def api_chat_sessions(request):
         return JsonResponse({'error': 'Aucune entreprise associée'}, status=400)
 
     if request.method == 'GET':
+        latest_message = ChatMessage.objects.filter(
+            session_id=OuterRef('pk')
+        ).order_by('-created_at')
         sessions = ChatSession.objects.filter(
             company=company,
             user=request.user,
             is_archived=False,
-        ).prefetch_related('messages')[:30]
+        ).annotate(
+            message_count=Count('messages'),
+            last_message_content=Subquery(latest_message.values('content')[:1]),
+        )[:30]
         return JsonResponse({'sessions': [_serialize_chat_session(session) for session in sessions]})
 
     if request.method == 'POST':
@@ -357,7 +401,8 @@ def api_chat_session_detail(request, session_id):
     session = get_object_or_404(ChatSession, id=session_id, company=company, user=request.user)
 
     if request.method == 'GET':
-        messages = session.messages.order_by('created_at')
+        messages = list(session.messages.order_by('-created_at')[:50])
+        messages.reverse()
         return JsonResponse({
             'session': _serialize_chat_session(session),
             'messages': [_serialize_chat_message(message) for message in messages],
@@ -418,46 +463,17 @@ def api_ai_chat(request):
         session.title = raw_message[:80]
     session.save(update_fields=['last_intent', 'title', 'updated_at'])
 
-    # 1. Fetch Key Metrics
     today = timezone.now().date()
-    month_start = today.replace(day=1)
-    
-    # Revenue (Class 7)
-    revenue = TransactionLine.objects.filter(
-        transaction__company=company,
-        transaction__status='posted',
-        account__account_class='7',
-        transaction__date__gte=month_start
-    ).aggregate(total=Sum('credit') - Sum('debit'))['total'] or Decimal('0')
-
-    # Expenses (Class 6)
-    expenses = TransactionLine.objects.filter(
-        transaction__company=company,
-        transaction__status='posted',
-        account__account_class='6',
-        transaction__date__gte=month_start
-    ).aggregate(total=Sum('debit') - Sum('credit'))['total'] or Decimal('0')
-
-    # Cash (Class 5)
-    cash = TransactionLine.objects.filter(
-        transaction__company=company,
-        transaction__status='posted',
-        account__account_class='5'
-    ).aggregate(total=Sum('debit') - Sum('credit'))['total'] or Decimal('0')
-
-    # Burn Rate (Avg expenses last 3 months)
-    three_months_ago = today - timedelta(days=90)
-    total_exp_3m = TransactionLine.objects.filter(
-        transaction__company=company,
-        transaction__status='posted',
-        account__account_class='6',
-        transaction__date__gte=three_months_ago
-    ).aggregate(total=Sum('debit') - Sum('credit'))['total'] or Decimal('0')
-    avg_burn = total_exp_3m / 3
+    metrics = (
+        _chat_financial_metrics(company, today)
+        if intent in {'cashflow', 'profitability', 'burn_rate'}
+        else None
+    )
 
     # 2. Logic processing
     # CASHFLOW & FORECAST
-    if any(k in message for k in ['cash', 'trésorerie', 'forecast', 'prévision']):
+    if intent == 'cashflow':
+        cash = metrics['cash']
         forecast, confidence = _generate_prophet_forecast(company, 6)
         if not forecast:
             return _chat_response(session, {
@@ -482,7 +498,9 @@ def api_ai_chat(request):
         })
 
     # EBITDA & MARGINS
-    if any(k in message for k in ['ebitda', 'marge', 'profit', 'rentabilité']):
+    if intent == 'profitability':
+        revenue = metrics['revenue']
+        expenses = metrics['expenses']
         margin = (float(revenue - expenses) / float(revenue) * 100) if revenue > 0 else 0
         return _chat_response(session, {
             'text': f"Votre marge d'exploitation sur le mois en cours est estimée à **{margin:.1f}%**. Le résultat d'exploitation net est de **{float(revenue - expenses):,.0f} XOF**.",
@@ -500,7 +518,9 @@ def api_ai_chat(request):
         })
 
     # BURN RATE & RUNWAY
-    if any(k in message for k in ['burn', 'runway', 'autonomie', 'dépense']):
+    if intent == 'burn_rate':
+        cash = metrics['cash']
+        avg_burn = metrics['expenses_3m'] / 3
         runway = (float(cash) / float(avg_burn)) if avg_burn > 0 else 99
         return _chat_response(session, {
             'text': f"Votre **Burn Rate** moyen (3 mois) est de **{float(avg_burn):,.0f} XOF/mois**. Avec votre cash actuel, votre autonomie financière est de **{runway:.1f} mois**.",
@@ -514,7 +534,7 @@ def api_ai_chat(request):
         })
 
     # RISKS & ANOMALIES
-    if any(k in message for k in ['risk', 'risque', 'alerte', 'anomalie']):
+    if intent == 'risk':
         anomalies = AnomalyDetection.objects.filter(company=company, is_false_positive=False)[:3]
         overdue_count = Invoice.objects.filter(company=company, status='overdue').count()
         

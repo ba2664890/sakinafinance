@@ -16,7 +16,11 @@ from sakinafinance.accounts.models import Company, User
 from sakinafinance.ai_engine.services import AIService
 from sakinafinance.ai_engine.services_rag import RAGService
 from sakinafinance.ai_engine.services_ocr import OCRService
-from sakinafinance.ai_engine.models import DocumentOCR
+from sakinafinance.ai_engine.models import (
+    ChatMessage,
+    ChatSession,
+    DocumentOCR,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +388,58 @@ class TestOCRInvoiceAccounting(TestCase):
         payload = response.json()
         self.assertIn("601000", [account["code"] for account in payload["accounts"]])
         self.assertEqual(payload["suggestion"]["expense_account_code"], "601000")
+
+
+class TestAIAdvisorChatContext(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name="Chat Company")
+        self.user = User.objects.create_user(
+            email="advisor-chat@example.test",
+            password="testpass123",
+            first_name="Chat",
+            last_name="Tester",
+            company=self.company,
+        )
+        self.client.force_login(self.user)
+
+    @patch("sakinafinance.ai_engine.views.RAGService")
+    @patch("sakinafinance.ai_engine.views._chat_financial_metrics")
+    def test_chat_reuses_session_and_passes_recent_history(self, metrics, rag_class):
+        rag = rag_class.return_value
+        rag.retrieve_context.return_value = []
+        rag.generate_rag_answer.return_value = "Réponse suivie."
+
+        first_response = self.client.post(
+            reverse("api_ai_chat"),
+            data=json.dumps({"message": "Explique le rapprochement bancaire."}),
+            content_type="application/json",
+        )
+        self.assertEqual(first_response.status_code, 200, first_response.content)
+        session_id = first_response.json()["session"]["id"]
+
+        second_response = self.client.post(
+            reverse("api_ai_chat"),
+            data=json.dumps({
+                "message": "Et dans ce cas, que dois-je vérifier ensuite ?",
+                "session_id": session_id,
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(second_response.status_code, 200, second_response.content)
+        self.assertEqual(ChatSession.objects.count(), 1)
+        self.assertEqual(ChatMessage.objects.filter(session_id=session_id).count(), 4)
+        context = rag.generate_rag_answer.call_args_list[1].kwargs["conversation_context"]
+        self.assertIn("Explique le rapprochement bancaire.", context)
+        self.assertIn("Réponse suivie.", context)
+        metrics.assert_not_called()
+
+    def test_rag_skips_external_retrieval_without_indexed_documents(self):
+        rag = RAGService()
+        with patch.object(rag, "_get_embeddings_api") as get_embeddings:
+            self.assertEqual(rag.retrieve_context("Question générale", self.company), [])
+
+        get_embeddings.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

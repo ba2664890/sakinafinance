@@ -274,6 +274,12 @@ Avant de donner ta réponse finale, tu dois obligatoirement analyser la question
         """
         Recherche sémantique : embed la query → requête Pinecone → retourne les chunks pertinents.
         """
+        if not KnowledgeDocument.objects.filter(
+            company=company,
+            status=KnowledgeDocument.Status.INDEXED,
+        ).exists():
+            return []
+
         query_embeddings = self._get_embeddings_api([query], input_type="query")
         if not query_embeddings:
             return []
