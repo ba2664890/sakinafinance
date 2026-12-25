@@ -175,6 +175,7 @@
                                 <th>Stock</th>
                                 <th>Valeur Est.</th>
                                 <th>Statut</th>
+                                <th>Action</th>
                             </tr>
                         </thead>
                         <tbody id="inventory_body">
@@ -363,8 +364,14 @@ document.addEventListener('DOMContentLoaded', function() {
                             ${item.status === 'critical' ? 'Critique' : 'Bon'}
                         </span>
                     </td>
+                    <td>
+                        ${item.can_delete ? `<button type="button" class="btn btn-sm btn-outline-danger" data-inventory-delete="${item.id}">Supprimer</button>` : '<span class="text-muted">—</span>'}
+                    </td>
                 </tr>
             `).join('');
+            inventoryBody.querySelectorAll('[data-inventory-delete]').forEach(button => {
+                button.addEventListener('click', () => deleteInventoryItem(button));
+            });
 
             // Transactions
             const transContainer = document.getElementById('transaction_container');
@@ -392,6 +399,25 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
     window.loadInventoryData = loadInventoryData;
+
+    async function deleteInventoryItem(button) {
+        if (!window.confirm('Supprimer définitivement cet article sans stock ni mouvement ?')) return;
+
+        button.disabled = true;
+        try {
+            const csrfToken = document.querySelector('#itemForm [name="csrfmiddlewaretoken"]')?.value;
+            const response = await fetch(
+                `/procurement/api/inventory/items/${button.dataset.inventoryDelete}/delete/`,
+                { method: 'POST', headers: { 'X-CSRFToken': csrfToken || '' } },
+            );
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || 'Impossible de supprimer cet article.');
+            await loadInventoryData();
+        } catch (error) {
+            window.alert(error.message);
+            button.disabled = false;
+        }
+    }
 
     // Handle Item Creation Form
     const itemForm = document.getElementById('itemForm');

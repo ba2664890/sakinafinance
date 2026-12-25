@@ -6,7 +6,13 @@ from django.urls import reverse
 
 from sakinafinance.accounts.models import Company, User
 from sakinafinance.ai_engine.models import DocumentOCR
-from .models import InventoryItem, StockTransaction
+from .models import (
+    GoodsReceipt,
+    InventoryItem,
+    PurchaseOrder,
+    StockTransaction,
+    Supplier,
+)
 
 
 class OCRInventoryConfirmationTests(TestCase):
@@ -142,3 +148,98 @@ class OCRInventoryConfirmationTests(TestCase):
         self.assertEqual(item.name, "Huile végétale")
         self.assertEqual(item.item_type, InventoryItem.ItemType.RAW_MATERIAL)
         self.assertEqual(item.unit_cost, Decimal("8.75"))
+
+
+class ProcurementActionsTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name="Procurement Actions Company")
+        self.user = User.objects.create_user(
+            email="procurement-actions@example.test",
+            password="testpass123",
+            company=self.company,
+        )
+        self.client.force_login(self.user)
+        self.supplier = Supplier.objects.create(
+            company=self.company,
+            name="Supplier Actions Test",
+        )
+
+    def _order(self, status, reference="PO-ACTION-001"):
+        return PurchaseOrder.objects.create(
+            company=self.company,
+            supplier=self.supplier,
+            reference=reference,
+            status=status,
+            created_by=self.user,
+        )
+
+    def test_draft_purchase_order_can_be_deleted(self):
+        order = self._order(PurchaseOrder.Status.DRAFT)
+
+        response = self.client.post(
+            reverse("api_purchase_order_delete", args=[order.id])
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(PurchaseOrder.objects.filter(id=order.id).exists())
+
+    def test_engaged_purchase_order_can_be_cancelled(self):
+        order = self._order(PurchaseOrder.Status.SENT)
+
+        response = self.client.post(
+            reverse("api_purchase_order_cancel", args=[order.id])
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        order.refresh_from_db()
+        self.assertEqual(order.status, PurchaseOrder.Status.CANCELLED)
+
+    def test_purchase_order_with_receipt_cannot_be_cancelled(self):
+        order = self._order(PurchaseOrder.Status.SENT)
+        GoodsReceipt.objects.create(
+            purchase_order=order,
+            reference="GR-ACTION-001",
+            received_by=self.user,
+        )
+
+        response = self.client.post(
+            reverse("api_purchase_order_cancel", args=[order.id])
+        )
+
+        self.assertEqual(response.status_code, 409)
+        order.refresh_from_db()
+        self.assertEqual(order.status, PurchaseOrder.Status.SENT)
+
+    def test_empty_inventory_item_can_be_deleted(self):
+        item = InventoryItem.objects.create(
+            company=self.company,
+            name="Article sans mouvement",
+            sku="ACTION-EMPTY-001",
+        )
+
+        response = self.client.post(
+            reverse("api_inventory_item_delete", args=[item.id])
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(InventoryItem.objects.filter(id=item.id).exists())
+
+    def test_inventory_item_with_stock_cannot_be_deleted(self):
+        item = InventoryItem.objects.create(
+            company=self.company,
+            name="Article avec mouvement",
+            sku="ACTION-MOVED-001",
+        )
+        StockTransaction.objects.create(
+            item=item,
+            transaction_type=StockTransaction.TransactionType.IN,
+            quantity=Decimal("2"),
+            unit_cost=Decimal("1"),
+        )
+
+        response = self.client.post(
+            reverse("api_inventory_item_delete", args=[item.id])
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(InventoryItem.objects.filter(id=item.id).exists())

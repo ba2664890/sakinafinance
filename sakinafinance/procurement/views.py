@@ -26,6 +26,24 @@ def _get_company(request):
     return getattr(profile, 'company', None)
 
 
+CANCELLABLE_PURCHASE_STATUSES = {
+    PurchaseOrder.Status.PENDING,
+    PurchaseOrder.Status.APPROVED,
+    PurchaseOrder.Status.SENT,
+    PurchaseOrder.Status.CONFIRMED,
+    PurchaseOrder.Status.IN_TRANSIT,
+}
+
+
+def _purchase_order_has_receipts_or_invoices(order):
+    return (
+        order.receipts.exists()
+        or order.lines.filter(
+            Q(quantity_received__gt=0) | Q(quantity_invoiced__gt=0)
+        ).exists()
+    )
+
+
 @login_required
 def procurement_view(request):
     """Module Achats — vue principale (Squelette)"""
@@ -66,14 +84,18 @@ def api_procurement_data(request):
             'received': 'success', 'invoiced': 'success', 'closed': 'dark', 'cancelled': 'danger'
         }
         for po in active_orders[:5]:
+            has_linked_activity = _purchase_order_has_receipts_or_invoices(po)
             po_data.append({
                 'id': po.reference,
+                'pk': str(po.pk),
                 'supplier': po.supplier.name,
                 'amount': float(po.total),
                 'date': po.order_date.strftime('%d/%m/%Y'),
                 'delivery': po.expected_delivery.strftime('%d/%m/%Y') if po.expected_delivery else '—',
                 'status': po.get_status_display(),
                 'status_class': status_class_map.get(po.status, 'secondary'),
+                'can_delete': po.status == PurchaseOrder.Status.DRAFT and not has_linked_activity,
+                'can_cancel': po.status in CANCELLABLE_PURCHASE_STATUSES and not has_linked_activity,
             })
 
         # Categories
@@ -171,7 +193,11 @@ def api_inventory_data(request):
     if not company:
         return JsonResponse({'error': 'No company'}, status=400)
 
-    items = InventoryItem.objects.filter(company=company, is_active=True)
+    items = InventoryItem.objects.filter(company=company, is_active=True).annotate(
+        has_stock_transactions=models.Exists(
+            StockTransaction.objects.filter(item_id=models.OuterRef('pk'))
+        )
+    )
     
     # Stats
     total_items = items.count()
@@ -185,6 +211,7 @@ def api_inventory_data(request):
     item_list = []
     for item in items[:20]: # Limit for demo
         item_list.append({
+            'id': str(item.id),
             'sku': item.sku,
             'name': item.name,
             'type': item.get_item_type_display(),
@@ -192,7 +219,8 @@ def api_inventory_data(request):
             'min': float(item.min_stock_level),
             'unit': item.unit_measure,
             'value': float(item.current_stock * item.unit_cost),
-            'status': 'critical' if item.current_stock <= item.min_stock_level else 'good'
+            'status': 'critical' if item.current_stock <= item.min_stock_level else 'good',
+            'can_delete': item.current_stock == 0 and not item.has_stock_transactions,
         })
 
     # Recent transactions
@@ -326,6 +354,65 @@ def api_po_create(request):
 
 @require_POST
 @login_required
+def api_purchase_order_delete(request, pk):
+    """Supprime un bon de commande brouillon sans réception associée."""
+    company = _get_company(request)
+    if not company:
+        return JsonResponse({'status': 'error', 'message': "Aucune entreprise n'est associée à cet utilisateur."}, status=400)
+
+    with transaction.atomic():
+        order = get_object_or_404(
+            PurchaseOrder.objects.select_for_update(),
+            pk=pk,
+            company=company,
+        )
+        if order.status != PurchaseOrder.Status.DRAFT:
+            return JsonResponse({
+                'status': 'error',
+                'message': 'Seuls les brouillons peuvent être supprimés.',
+            }, status=409)
+        if _purchase_order_has_receipts_or_invoices(order):
+            return JsonResponse({
+                'status': 'error',
+                'message': 'Cette commande est liée à une réception ou à une facture.',
+            }, status=409)
+        order.delete()
+
+    return JsonResponse({'status': 'success', 'message': 'Brouillon supprimé.'})
+
+
+@require_POST
+@login_required
+def api_purchase_order_cancel(request, pk):
+    """Annule un bon de commande engagé, tant qu'aucune réception n'est enregistrée."""
+    company = _get_company(request)
+    if not company:
+        return JsonResponse({'status': 'error', 'message': "Aucune entreprise n'est associée à cet utilisateur."}, status=400)
+
+    with transaction.atomic():
+        order = get_object_or_404(
+            PurchaseOrder.objects.select_for_update(),
+            pk=pk,
+            company=company,
+        )
+        if order.status not in CANCELLABLE_PURCHASE_STATUSES:
+            return JsonResponse({
+                'status': 'error',
+                'message': "Le statut actuel de cette commande ne permet pas son annulation.",
+            }, status=409)
+        if _purchase_order_has_receipts_or_invoices(order):
+            return JsonResponse({
+                'status': 'error',
+                'message': "Cette commande est liée à une réception ou à une facture et ne peut pas être annulée ici.",
+            }, status=409)
+        order.status = PurchaseOrder.Status.CANCELLED
+        order.save(update_fields=['status', 'updated_at'])
+
+    return JsonResponse({'status': 'success', 'message': 'Commande annulée.'})
+
+
+@require_POST
+@login_required
 def api_inventory_item_create(request):
     """API: Créer un article"""
     company = _get_company(request)
@@ -384,6 +471,31 @@ def api_inventory_item_create(request):
             'current_stock': str(item.current_stock),
         }
     })
+
+
+@require_POST
+@login_required
+def api_inventory_item_delete(request, item_id):
+    """Supprime un article uniquement s'il n'a ni mouvement ni stock."""
+    company = _get_company(request)
+    if not company:
+        return JsonResponse({'status': 'error', 'message': "Aucune entreprise n'est associée à cet utilisateur."}, status=400)
+
+    with transaction.atomic():
+        item = get_object_or_404(
+            InventoryItem.objects.select_for_update(),
+            pk=item_id,
+            company=company,
+            is_active=True,
+        )
+        if item.current_stock != 0 or item.transactions.exists():
+            return JsonResponse({
+                'status': 'error',
+                'message': "Seuls les articles sans stock et sans mouvement peuvent être supprimés.",
+            }, status=409)
+        item.delete()
+
+    return JsonResponse({'status': 'success', 'message': 'Article supprimé.'})
 
 
 @require_POST

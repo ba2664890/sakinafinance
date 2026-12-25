@@ -307,9 +307,17 @@ document.addEventListener('DOMContentLoaded', function() {
                         <td>${po.date}</td>
                         <td class="fw-bold">${fmt(po.amount)}</td>
                         <td><span class="status-pill-proc status-${po.status_class}">${po.status}</span></td>
-                        <td><button class="btn btn-sm text-primary p-0"><i class="bi bi-eye"></i></button></td>
+                        <td>
+                            <div class="d-flex flex-wrap gap-1">
+                                ${po.can_delete ? `<button class="btn btn-sm btn-outline-danger" data-po-action="delete" data-po-id="${po.pk}">Supprimer</button>` : ''}
+                                ${po.can_cancel ? `<button class="btn btn-sm btn-outline-secondary" data-po-action="cancel" data-po-id="${po.pk}">Annuler</button>` : ''}
+                            </div>
+                        </td>
                     </tr>
                 `).join('') || '<tr><td colspan="6" class="text-center py-4">Aucune commande</td></tr>';
+                poBody.querySelectorAll('[data-po-action]').forEach(button => {
+                    button.addEventListener('click', () => handlePurchaseOrderAction(button));
+                });
             }
 
             // Suppliers
@@ -356,6 +364,29 @@ document.addEventListener('DOMContentLoaded', function() {
 
         } catch (error) {
             console.error('Error loading procurement data:', error);
+        }
+    }
+
+    async function handlePurchaseOrderAction(button) {
+        const action = button.dataset.poAction;
+        const message = action === 'delete'
+            ? 'Supprimer définitivement ce brouillon de commande ?'
+            : 'Annuler cette commande ?';
+        if (!window.confirm(message)) return;
+
+        button.disabled = true;
+        try {
+            const csrfToken = document.querySelector('#poForm [name="csrfmiddlewaretoken"]')?.value;
+            const response = await fetch(
+                `/procurement/api/orders/${button.dataset.poId}/${action}/`,
+                { method: 'POST', headers: { 'X-CSRFToken': csrfToken || '' } },
+            );
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || 'Impossible de modifier cette commande.');
+            await loadProcurementData();
+        } catch (error) {
+            window.alert(error.message);
+            button.disabled = false;
         }
     }
 
